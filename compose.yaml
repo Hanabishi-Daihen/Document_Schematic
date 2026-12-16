@@ -8,12 +8,16 @@ services:
       # ผู้ใช้เปิด http://192.168.0.26:8090 (ไม่ใช้ 8080 เพราะ QNAP ใช้หน้าจัดการ NAS อยู่)
       - "8090:8080"
     environment:
-      # รหัสผ่านผู้เขียนโปรแกรม (อย่างน้อย 8 ตัวอักษร) — ใช้ลงทะเบียนเครื่อง
+      # รหัสผ่านผู้เขียนโปรแกรม (อย่างน้อย 8 ตัวอักษร) — ใช้เข้าหน้าตั้งค่า
       ADMIN_PASSWORD: ""
       AUTHOR_EMAIL: "premwit@daihen.co.th"
-      LIBRARY_NAME: "3 CONTROL DRAWINGS"
+      # ชื่อที่แสดงของ shared folder และโฟลเดอร์กลางเริ่มต้น (เปลี่ยนได้ในหน้าตั้งค่า)
+      SHARE_DISPLAY: '\\192.168.0.26\control-ds'
+      DEFAULT_FOLDER: "3 CONTROL DRAWINGS"
+      # สแกนโฟลเดอร์ย่อยและไฟล์ใหม่ทุกกี่นาที
+      SCAN_MINUTES: "10"
     volumes:
-      # คลังแบบ: :ro = อ่านอย่างเดียว โปรแกรมแก้ไขหรือลบไฟล์ไม่ได้แม้มีช่องโหว่
-      - "/share/control-ds/3 CONTROL DRAWINGS:/data:ro"
-      # รายชื่อเครื่องที่ลงทะเบียน
+      # shared folder control-ds: :ro = อ่านอย่างเดียว แก้ไขหรือลบไฟล์ไม่ได้
+      - "/share/control-ds:/share:ro"
+      # การตั้งค่า (โฟลเดอร์กลางที่เลือก, User/Password)
       - "/share/Container/control-drawings:/config"

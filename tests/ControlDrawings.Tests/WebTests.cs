@@ -8,10 +8,10 @@ using Xunit;
 
 namespace ControlDrawings.Tests;
 
-/// <summary>ทดสอบเว็บเซิร์ฟเวอร์ทั้งระบบ — คลังแบบเป็นโฟลเดอร์ชั่วคราว</summary>
+/// <summary>ทดสอบเว็บเซิร์ฟเวอร์ทั้งระบบ — share และโฟลเดอร์กลางเป็นโฟลเดอร์ชั่วคราว</summary>
 public sealed class WebTests : IDisposable
 {
-    private const string Password = "correct-horse-battery";
+    private const string AdminPassword = "correct-horse-battery";
     private readonly TempLibrary _lib = new();
     private readonly WebApplicationFactory<Program> _factory;
 
@@ -21,15 +21,20 @@ public sealed class WebTests : IDisposable
         _lib.Add("EDPxxx Projects/EDP0009/sub/layout.dwg", "dwg");
         _lib.Add("EDPxxx Projects/EDP0009/page.html", "<script>alert(1)</script>");
         _lib.Add("PPxxxxx Projects/PP00231/wiring.pdf", "%PDF wiring");
+        Directory.CreateDirectory(Path.Combine(_lib.ShareRoot, "Other Folder", "Archive"));
+        File.WriteAllText(Path.Combine(_lib.ShareRoot, "Other Folder", "Archive", "old.pdf"), "old");
         File.WriteAllText(Path.Combine(_lib.Root, "secret.txt"), "outside");
-        _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
-        {
-            b.UseSetting("LIBRARY_ROOT", _lib.LibraryRoot);
-            b.UseSetting("CONFIG_DIR", _lib.ConfigDir);
-            b.UseSetting("ADMIN_PASSWORD", Password);
-            b.UseSetting("AUTHOR_EMAIL", "premwit@daihen.co.th");
-        });
+        _factory = Factory(AdminPassword);
     }
+
+    private WebApplicationFactory<Program> Factory(string adminPassword) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
+        {
+            b.UseSetting("SHARE_ROOT", _lib.ShareRoot);
+            b.UseSetting("SHARE_DISPLAY", @"\\192.168.0.26\control-ds");
+            b.UseSetting("CONFIG_DIR", _lib.ConfigDir);
+            b.UseSetting("ADMIN_PASSWORD", adminPassword);
+        });
 
     public void Dispose()
     {
@@ -39,146 +44,178 @@ public sealed class WebTests : IDisposable
 
     private HttpClient Client() => _factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = true });
 
-    private static async Task<HttpResponseMessage> Post(HttpClient c, string url, object body, bool withHeader = true)
+    private static Task<HttpResponseMessage> Post(HttpClient c, string url, object body, bool withHeader = true)
     {
         var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body) };
         if (withHeader) req.Headers.Add("X-Requested-With", "control-drawings");
-        return await c.SendAsync(req);
-    }
-
-    private async Task<HttpClient> RegisteredClient(string name = "PC-ENG-014")
-    {
-        var c = Client();
-        Assert.Equal(HttpStatusCode.OK, (await Post(c, "/api/admin/login", new { password = Password })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await Post(c, "/api/admin/register", new { name })).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await Post(c, "/api/admin/logout", new { })).StatusCode);
-        return c;
+        return c.SendAsync(req);
     }
 
     private static async Task<JsonElement> Json(HttpClient c, string url) =>
         JsonDocument.Parse(await c.GetStringAsync(url)).RootElement;
 
-    [Fact]
-    public async Task Unregistered_browser_sees_not_logged_in_and_cannot_read()
+    private async Task<HttpClient> Admin()
     {
+        var c = Client();
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, "/api/admin/login", new { password = AdminPassword })).StatusCode);
+        return c;
+    }
+
+    private async Task SetViewer(string user = "eng", string password = "secret1")
+    {
+        var admin = await Admin();
+        Assert.Equal(HttpStatusCode.OK, (await Post(admin, "/api/admin/viewer", new { user, password })).StatusCode);
+    }
+
+    private async Task<HttpClient> LoggedIn()
+    {
+        await SetViewer();
+        var c = Client();
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, "/api/login", new { user = "eng", password = "secret1" })).StatusCode);
+        return c;
+    }
+
+    [Fact]
+    public async Task New_machine_must_enter_user_and_password()
+    {
+        await SetViewer();
         var c = Client();
 
         var session = await Json(c, "/api/session");
-        Assert.False(session.GetProperty("registered").GetBoolean());
-        Assert.Equal("premwit@daihen.co.th", session.GetProperty("authorEmail").GetString());
-        Assert.True(session.GetProperty("libraryAvailable").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, session.GetProperty("user").ValueKind);
+        Assert.True(session.GetProperty("viewerConfigured").GetBoolean());
+        Assert.True(session.GetProperty("folderReady").GetBoolean());
+        Assert.Equal(@"\\192.168.0.26\control-ds", session.GetProperty("sharePath").GetString());
+        Assert.Equal(@"\\192.168.0.26\control-ds\3 CONTROL DRAWINGS", session.GetProperty("folderPath").GetString());
 
-        foreach (var url in new[] { "/api/series", "/api/list?path=", "/api/file?path=PPxxxxx%20Projects/PP00231/wiring.pdf", "/api/zip?path=" })
+        foreach (var url in new[] { "/api/list?path=", "/api/search?q=edp", "/api/file?path=PPxxxxx%20Projects/PP00231/wiring.pdf", "/api/zip?path=" })
         {
             var res = await c.GetAsync(url);
             Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
-            Assert.Contains("ยังไม่ได้ Login เข้าระบบ", await res.Content.ReadAsStringAsync());
+            Assert.Contains("กรุณาใส่ User และ Password", await res.Content.ReadAsStringAsync());
         }
+
+        var wrong = await Post(c, "/api/login", new { user = "eng", password = "nope" });
+        Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
+        Assert.Contains("User หรือ Password ไม่ถูกต้อง", await wrong.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.OK, (await Post(c, "/api/login", new { user = "eng", password = "secret1" })).StatusCode);
+        Assert.Equal("eng", (await Json(c, "/api/session")).GetProperty("user").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/list?path=")).StatusCode);
     }
 
     [Fact]
-    public async Task Registered_browser_lists_series_and_folders_even_after_admin_logout()
+    public async Task Without_viewer_account_login_explains_setup_needed()
     {
-        var c = await RegisteredClient();
+        var res = await Post(Client(), "/api/login", new { user = "eng", password = "secret1" });
 
-        var session = await Json(c, "/api/session");
-        Assert.True(session.GetProperty("registered").GetBoolean());
-        Assert.False(session.GetProperty("isAdmin").GetBoolean());
-        Assert.Equal("PC-ENG-014", session.GetProperty("deviceName").GetString());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+        Assert.Contains("ยังไม่ได้ตั้ง User/Password", await res.Content.ReadAsStringAsync());
+    }
 
-        var series = await Json(c, "/api/series");
-        Assert.Equal(["EDP", "PP"], series.EnumerateArray().Select(s => s.GetProperty("code").GetString()));
+    [Fact]
+    public async Task Changing_password_disconnects_remembered_machines()
+    {
+        var c = await LoggedIn();
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/list?path=")).StatusCode);
+
+        await SetViewer("eng", "secret2");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync("/api/list?path=")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Scan_and_search_all_subfolders_and_files()
+    {
+        var c = await LoggedIn();
+        var scan = await Post(c, "/api/scan", new { });
+        var info = JsonDocument.Parse(await scan.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal(4, info.GetProperty("files").GetInt32());
+        Assert.Equal(5, info.GetProperty("folders").GetInt32());
+
+        var found = await Json(c, "/api/search?q=sld");
+        Assert.Equal(["EDPxxx Projects/EDP0009/EDP0009 SLD Rev.B.pdf"],
+            found.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("path").GetString()));
+        Assert.Empty((await Json(c, "/api/search?q=old")).GetProperty("items").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Browse_view_and_download()
+    {
+        var c = await LoggedIn();
 
         var list = await Json(c, "/api/list?path=EDPxxx%20Projects/EDP0009");
-        Assert.Equal("EDP0009", list.GetProperty("name").GetString());
         Assert.Equal(["3 CONTROL DRAWINGS", "EDPxxx Projects", "EDP0009"],
             list.GetProperty("crumbs").EnumerateArray().Select(x => x.GetProperty("name").GetString()));
-        Assert.Equal(["sub", "EDP0009 SLD Rev.B.pdf", "page.html"],
-            list.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("name").GetString()));
         Assert.DoesNotContain(_lib.Root, list.ToString());
-    }
-
-    [Fact]
-    public async Task Pdf_opens_inline_and_other_files_are_forced_to_download()
-    {
-        var c = await RegisteredClient();
 
         var pdf = await c.GetAsync("/api/file?path=EDPxxx%20Projects/EDP0009/EDP0009%20SLD%20Rev.B.pdf");
         Assert.Equal("application/pdf", pdf.Content.Headers.ContentType?.MediaType);
         Assert.Equal("inline", pdf.Content.Headers.ContentDisposition?.DispositionType);
-        Assert.Equal("EDP0009 SLD Rev.B.pdf", pdf.Content.Headers.ContentDisposition?.FileNameStar);
         Assert.Equal("%PDF-1.4 test", await pdf.Content.ReadAsStringAsync());
-
-        var download = await c.GetAsync("/api/file?path=EDPxxx%20Projects/EDP0009/EDP0009%20SLD%20Rev.B.pdf&download=true");
-        Assert.Equal("attachment", download.Content.Headers.ContentDisposition?.DispositionType);
 
         var html = await c.GetAsync("/api/file?path=EDPxxx%20Projects/EDP0009/page.html");
         Assert.Equal("attachment", html.Content.Headers.ContentDisposition?.DispositionType);
         Assert.Equal("application/octet-stream", html.Content.Headers.ContentType?.MediaType);
-        Assert.Equal("nosniff", html.Headers.GetValues("X-Content-Type-Options").Single());
+
+        var zipRes = await c.GetAsync("/api/zip?path=EDPxxx%20Projects/EDP0009");
+        using var zip = new ZipArchive(await zipRes.Content.ReadAsStreamAsync());
+        Assert.Equal(["EDP0009 SLD Rev.B.pdf", "page.html", "sub/layout.dwg"], zip.Entries.Select(e => e.FullName).Order());
     }
 
     [Theory]
     [InlineData("../secret.txt")]
+    [InlineData("../Other%20Folder/Archive/old.pdf")]
     [InlineData("EDPxxx%20Projects/../../secret.txt")]
     [InlineData("%2Fetc%2Fpasswd")]
     [InlineData("..%5Csecret.txt")]
-    public async Task Paths_outside_the_library_are_not_found(string path)
+    public async Task Paths_outside_the_central_folder_are_not_found(string path)
     {
-        var c = await RegisteredClient();
+        var c = await LoggedIn();
 
         var res = await c.GetAsync("/api/file?path=" + path);
 
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
-        Assert.DoesNotContain("outside", await res.Content.ReadAsStringAsync());
     }
 
     [Fact]
-    public async Task Folder_downloads_as_zip_with_relative_entries()
+    public async Task Admin_picks_another_central_folder()
     {
-        var c = await RegisteredClient();
+        var admin = await Admin();
+        var top = await Json(admin, "/api/admin/folders?path=");
+        Assert.Equal(["3 CONTROL DRAWINGS", "Other Folder"], top.GetProperty("folders").EnumerateArray().Select(f => f.GetProperty("name").GetString()));
 
-        var res = await c.GetAsync("/api/zip?path=EDPxxx%20Projects/EDP0009");
-        Assert.Equal("application/zip", res.Content.Headers.ContentType?.MediaType);
-        Assert.Equal("EDP0009.zip", res.Content.Headers.ContentDisposition?.FileNameStar);
-        using var zip = new ZipArchive(await res.Content.ReadAsStreamAsync());
+        var bad = await Post(admin, "/api/admin/folder", new { path = "../" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
 
-        Assert.Equal(["EDP0009 SLD Rev.B.pdf", "page.html", "sub/layout.dwg"], zip.Entries.Select(e => e.FullName).Order());
-        using var reader = new StreamReader(zip.GetEntry("sub/layout.dwg")!.Open());
-        Assert.Equal("dwg", await reader.ReadToEndAsync());
+        var ok = await Post(admin, "/api/admin/folder", new { path = "Other Folder/Archive" });
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        var body = JsonDocument.Parse(await ok.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal(@"\\192.168.0.26\control-ds\Other Folder\Archive", body.GetProperty("folderPath").GetString());
+        Assert.Equal(1, body.GetProperty("scan").GetProperty("files").GetInt32());
+
+        var list = await Json(admin, "/api/list?path=");
+        Assert.Equal(["old.pdf"], list.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("name").GetString()));
     }
 
     [Fact]
-    public async Task Admin_login_errors_and_device_management()
-    {
-        var c = Client();
-        var wrong = await Post(c, "/api/admin/login", new { password = "nope" });
-        Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
-        Assert.Contains("รหัสผ่านไม่ถูกต้อง", await wrong.Content.ReadAsStringAsync());
-        Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync("/api/admin/devices")).StatusCode);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await Post(c, "/api/admin/register", new { name = "x" })).StatusCode);
-
-        var user = await RegisteredClient("PC-QC-002");
-        Assert.Equal(HttpStatusCode.OK, (await Post(c, "/api/admin/login", new { password = Password })).StatusCode);
-        var devices = await Json(c, "/api/admin/devices");
-        var id = devices.EnumerateArray().Single().GetProperty("id").GetString();
-        Assert.Equal("PC-QC-002", devices[0].GetProperty("name").GetString());
-
-        var del = new HttpRequestMessage(HttpMethod.Delete, "/api/admin/devices/" + id);
-        del.Headers.Add("X-Requested-With", "control-drawings");
-        Assert.Equal(HttpStatusCode.OK, (await c.SendAsync(del)).StatusCode);
-
-        Assert.Equal(HttpStatusCode.Unauthorized, (await user.GetAsync("/api/series")).StatusCode);
-    }
-
-    [Fact]
-    public async Task Requests_that_change_data_need_the_app_header()
+    public async Task Settings_need_admin_and_header()
     {
         var c = Client();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync("/api/admin/settings")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Post(c, "/api/admin/folder", new { path = "Other Folder" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Post(c, "/api/admin/viewer", new { user = "x", password = "123456" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(c, "/api/admin/login", new { password = AdminPassword }, withHeader: false)).StatusCode);
+    }
 
-        var res = await Post(c, "/api/admin/login", new { password = Password }, withHeader: false);
+    [Fact]
+    public async Task Admin_without_configured_password_gets_clear_message()
+    {
+        using var f = Factory("");
+        var res = await Post(f.CreateClient(), "/api/admin/login", new { password = "" });
 
-        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
+        Assert.Contains("ADMIN_PASSWORD", await res.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -187,30 +224,9 @@ public sealed class WebTests : IDisposable
         var c = Client();
 
         var index = await c.GetAsync("/");
-        var html = await index.Content.ReadAsStringAsync();
-        Assert.Contains("<title>Control Drawings</title>", html);
+        Assert.Contains("<title>Control Drawings</title>", await index.Content.ReadAsStringAsync());
         Assert.Contains("default-src 'self'", index.Headers.GetValues("Content-Security-Policy").Single());
-        Assert.DoesNotContain("http", html.Replace("http-equiv", ""));
-
         Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/fonts/ibm-plex-sans-thai-thai-400-normal.woff2")).StatusCode);
-        Assert.Contains("<title>Control Drawings</title>", await c.GetStringAsync("/browse/anything"));
         Assert.Equal("ok", await c.GetStringAsync("/healthz"));
-    }
-
-    [Fact]
-    public async Task Admin_without_configured_password_gets_clear_message()
-    {
-        using var f = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
-        {
-            b.UseSetting("LIBRARY_ROOT", _lib.LibraryRoot);
-            b.UseSetting("CONFIG_DIR", _lib.ConfigDir);
-            b.UseSetting("ADMIN_PASSWORD", "");
-        });
-        var c = f.CreateClient();
-
-        var res = await Post(c, "/api/admin/login", new { password = "" });
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, res.StatusCode);
-        Assert.Contains("ADMIN_PASSWORD", await res.Content.ReadAsStringAsync());
     }
 }

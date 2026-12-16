@@ -1,32 +1,33 @@
-# Document Schematic — Control Drawings
+# Control Drawings
 
-เว็บสำหรับทุกคนในบริษัท **ดูและดาวน์โหลด** แบบจากคลังกลาง `\\192.168.0.26\control-ds\3 CONTROL DRAWINGS` แบบ **อ่านอย่างเดียว**
-รันบน QNAP (Container Station) — ผู้ใช้เปิดผ่าน Edge/Chrome ที่ `http://192.168.0.26:8090` ไม่ต้องติดตั้งโปรแกรม ไม่ใช้ CMD/PowerShell
+เว็บสำหรับค้นหา ดู และดาวน์โหลดแบบ Control Drawings จากโฟลเดอร์กลางบน QNAP
+(เช่น `\\192.168.0.26\control-ds\3 CONTROL DRAWINGS`) — **อ่านอย่างเดียว แก้ไข/ลบไม่ได้**
 
-- เครื่อง (เบราว์เซอร์) ต้องให้ผู้เขียนโปรแกรมลงทะเบียนครั้งแรก — เครื่องที่ยังไม่ลงทะเบียนแจ้ง "ยังไม่ได้ Login เข้าระบบ ให้ติดต่อผู้เขียนโปรแกรม"
-- คลังแบบ mount แบบอ่านอย่างเดียว — แก้ไข/ลบไม่ได้จริง และผู้ใช้ไม่ต้องรู้รหัส QNAP
-- ดู PDF ในหน้าเว็บ, ดาวน์โหลดไฟล์หรือทั้งโฟลเดอร์ (.zip)
-- History การเพิ่ม / แก้ไข / ลบไฟล์ (Phase 2) · ขอแบบผ่าน Outlook (Phase 3)
+- ผู้ใช้เปิด `http://192.168.0.26:8090` ด้วย Edge/Chrome — ไม่ต้องติดตั้งโปรแกรม ไม่ใช้ CMD / PowerShell
+- เครื่องที่ยังไม่ได้เชื่อมต่อจะขึ้นข้อความให้ใส่ **User / Password** (ครั้งแรกครั้งเดียว เบราว์เซอร์จำไว้)
+- ผู้เขียนโปรแกรมเลือกโฟลเดอร์กลางและตั้ง User/Password ในหน้าตั้งค่า (**Ctrl + Shift + A**)
+- ระบบสแกนโฟลเดอร์ย่อยและไฟล์ทั้งหมด ค้นหาได้ทันที (สแกนใหม่อัตโนมัติทุก 10 นาที)
 
-## เอกสาร
-- **ติดตั้งและทดสอบ:** [docs/INSTALL.md](docs/INSTALL.md)
-- **การออกแบบระบบ:** [docs/LAN_SYSTEM_DESIGN.md](docs/LAN_SYSTEM_DESIGN.md)
-- **UX/UI (คลิกได้):** https://claude.ai/artifact/LiC79aUGVEd6tDhNG6Gsuz
-- **Design tokens:** [docs/DESIGN.md](docs/DESIGN.md)
+| เอกสาร | เนื้อหา |
+|---|---|
+| [docs/INSTALL.md](docs/INSTALL.md) | ติดตั้งบน QNAP Container Station + ตั้งค่า + ทดสอบ |
+| [docs/LAN_SYSTEM_DESIGN.md](docs/LAN_SYSTEM_DESIGN.md) | โครงสร้างระบบและความปลอดภัย |
+| [docs/DESIGN.md](docs/DESIGN.md) | Design tokens |
 
 ## โครงสร้างโค้ด
 
-| โฟลเดอร์ | เนื้อหา |
+| โฟลเดอร์ | |
 |---|---|
-| `src/ControlDrawings.Core` | อ่านคลังแบบอย่างปลอดภัย (กัน path หลุดออกนอกคลัง, ซ่อนไฟล์ระบบ), ลงทะเบียนเครื่อง, รหัสผ่านผู้ดูแล |
-| `src/ControlDrawings.Web` | เว็บเซิร์ฟเวอร์ ASP.NET Core 8 + หน้าเว็บ (`wwwroot`: HTML/CSS/JS ล้วน ฟอนต์ฝังในตัว ไม่ใช้ CDN) |
-| `tests/ControlDrawings.Tests` | ทดสอบ Core และเว็บทั้งระบบ |
-| `Dockerfile`, `compose.yaml` | container สำหรับ QNAP |
-| `.github/workflows/build.yml` | ทดสอบ + สร้าง image (`ghcr.io/hanabishi-daihen/document_schematic`) |
+| `src/ControlDrawings.Core` | อ่านโฟลเดอร์ (ไม่มีคำสั่งเขียน/ลบ), สแกน + ค้นหา, User/Password, การตั้งค่า |
+| `src/ControlDrawings.Web` | ASP.NET Core 8 API + หน้าเว็บ (`wwwroot`, ฟอนต์ฝังในตัว ไม่ใช้ CDN) |
+| `tests/ControlDrawings.Tests` | unit + web tests |
 
-## นักพัฒนา
+## พัฒนา
 
 ```bash
 dotnet test tests/ControlDrawings.Tests
-LIBRARY_ROOT=/path/to/drawings CONFIG_DIR=/tmp/cd ADMIN_PASSWORD=dev-password dotnet run --project src/ControlDrawings.Web
+SHARE_ROOT=/path/to/control-ds CONFIG_DIR=/tmp/cd-config ADMIN_PASSWORD=changeme123 \
+  dotnet run --project src/ControlDrawings.Web
 ```
+
+GitHub Actions ทดสอบแล้ว build image `ghcr.io/hanabishi-daihen/document_schematic` (amd64 + arm64)

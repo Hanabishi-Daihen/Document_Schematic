@@ -1,14 +1,12 @@
 'use strict';
-/* Control Drawings — หน้าเว็บสำหรับดูและดาวน์โหลดแบบจากคลังกลาง (อ่านอย่างเดียว) ไม่ใช้ไลบรารีจากอินเทอร์เน็ต */
+/* Control Drawings — อ่านโฟลเดอร์กลาง: สแกนโฟลเดอร์ย่อยและไฟล์ ค้นหา ดู และดาวน์โหลด (อ่านอย่างเดียว) */
 
 const app = document.getElementById('app');
-const state = { session: null, series: null, list: null, listPath: null, selectedPath: null, filter: '' };
+const state = { session: null, list: null, listPath: null, selectedPath: null, filter: '', query: '', results: null };
 
 // ---------- ทั่วไป ----------
 const ICON = {
-  home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
   folder: '<path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>',
-  file: '<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   up: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/>',
@@ -16,23 +14,21 @@ const ICON = {
   search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
   open: '<path d="M14 4h6v6M20 4l-9 9M19 14v6H4V5h6"/>',
+  plug: '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/>',
 };
-const icon = (name, extra = '') =>
-  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${ICON[name]}</svg>`;
-const LOGO_DARK = '<svg viewBox="0 0 30 30" aria-hidden="true"><rect x="4" y="5" width="22" height="20" rx="3" fill="none" stroke="#faf9f5" stroke-width="1.6"/><path d="M8 20l5-6 4 4 5-7" fill="none" stroke="#cc785c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const LOGO_LIGHT = LOGO_DARK.replace('#faf9f5', '#141413');
+const icon = (name) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
+const LOGO = (ink) => `<svg viewBox="0 0 30 30" aria-hidden="true"><rect x="4" y="5" width="22" height="20" rx="3" fill="none" stroke="${ink}" stroke-width="1.6"/><path d="M8 20l5-6 4 4 5-7" fill="none" stroke="#cc785c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmtDate = (iso, withTime = true) => {
+const fmtDate = (iso) => {
   const d = new Date(iso);
-  if (isNaN(d)) return '';
-  const opts = { day: 'numeric', month: 'short', year: '2-digit' };
-  if (withTime) Object.assign(opts, { hour: '2-digit', minute: '2-digit' });
-  return d.toLocaleString('th-TH', opts);
+  return isNaN(d) ? '' : d.toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
 };
 const fileUrl = (path, download) => `/api/file?path=${encodeURIComponent(path)}${download ? '&download=true' : ''}`;
 const zipUrl = (path) => `/api/zip?path=${encodeURIComponent(path)}`;
 const browseHash = (path, file) => '#/browse/' + encodeURIComponent(path || '') + (file ? '?f=' + encodeURIComponent(file) : '');
+const parentOf = (path) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 
 async function api(url, options = {}) {
   const headers = { 'X-Requested-With': 'control-drawings' };
@@ -47,6 +43,7 @@ async function api(url, options = {}) {
   }
   return data;
 }
+const post = (url, body) => api(url, { method: 'POST', body: JSON.stringify(body || {}) });
 
 let toastTimer;
 function toast(message) {
@@ -57,61 +54,49 @@ function toast(message) {
   toastTimer = setTimeout(() => { t.hidden = true; }, 5000);
 }
 
-// ไฟล์ที่เปิดล่าสุด — เก็บในเบราว์เซอร์นี้
-const RECENT_KEY = 'cd_recent';
-function loadRecent() { try { return JSON.parse(localStorage.getItem(RECENT_KEY)) || []; } catch { return []; } }
-function addRecent(item) {
-  try {
-    const list = loadRecent().filter((r) => r.path !== item.path);
-    list.unshift({ name: item.name, path: item.path, at: new Date().toISOString() });
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 8)));
-  } catch { /* ไม่มีที่เก็บก็ใช้งานต่อได้ */ }
-}
-const parentOf = (path) => path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-
-function browserName() {
-  const ua = navigator.userAgent;
-  if (/Edg\//.test(ua)) return 'Microsoft Edge';
-  if (/Chrome\//.test(ua)) return 'Google Chrome';
-  if (/Firefox\//.test(ua)) return 'Firefox';
-  return 'เบราว์เซอร์อื่น';
+function scanText(scan) {
+  if (!scan) return '';
+  if (scan.isScanning && !scan.scannedAt) return 'กำลังสแกนโฟลเดอร์…';
+  if (!scan.scannedAt) return 'ยังไม่ได้สแกน';
+  return `สแกนแล้ว ${scan.files.toLocaleString()} ไฟล์ · ${scan.folders.toLocaleString()} โฟลเดอร์ · ${fmtDate(scan.scannedAt)}`;
 }
 
 // ---------- เส้นทาง ----------
 function route() {
   const h = location.hash.replace(/^#/, '');
   if (h.startsWith('/admin')) return { name: 'admin' };
-  if (h.startsWith('/browse/') || h === '/browse') {
+  if (h.startsWith('/search')) return { name: 'search', q: new URLSearchParams(h.split('?')[1] || '').get('q') || '' };
+  if (h.startsWith('/browse/')) {
     const [p, q] = h.slice('/browse/'.length).split('?');
-    const f = new URLSearchParams(q || '').get('f');
-    return { name: 'browse', path: decodeURIComponent(p || ''), file: f };
+    return { name: 'browse', path: decodeURIComponent(p || ''), file: new URLSearchParams(q || '').get('f') };
   }
-  return { name: 'home' };
+  return { name: 'browse', path: '', file: null };
 }
 
 async function render() {
   try {
     if (!state.session) state.session = await api('/api/session');
-  } catch (e) {
-    app.innerHTML = statusPage('เปิดเซิร์ฟเวอร์ Control Drawings ไม่ได้', 'ตรวจว่าเครื่องต่อเครือข่ายของบริษัทอยู่ แล้วลองใหม่ — ถ้ายังไม่ได้ ให้ติดต่อผู้เขียนโปรแกรม', false);
+  } catch {
+    app.innerHTML = page(`<h1 class="display">เปิดเซิร์ฟเวอร์ Control Drawings ไม่ได้</h1>
+      <p>ตรวจว่าเครื่องต่อเครือข่ายของบริษัทอยู่ แล้วลองใหม่ — ถ้ายังไม่ได้ ให้ติดต่อผู้เขียนโปรแกรม</p>
+      <button class="btn btn-secondary" type="button" data-retry>ลองอีกครั้ง</button>`);
     return;
   }
   const s = state.session;
   const r = route();
   if (r.name === 'admin') return renderAdmin();
-  if (!s.registered && !s.isAdmin) { app.innerHTML = statusPage(); return; }
-  if (!s.libraryAvailable) {
-    app.innerHTML = statusPage('เปิดคลังแบบไม่ได้', 'เซิร์ฟเวอร์ยังเชื่อมต่อโฟลเดอร์กลางไม่ได้ — กรุณาติดต่อผู้เขียนโปรแกรม', false);
-    return;
+  const canRead = s.user || s.isAdmin;
+  if (!s.viewerConfigured || !s.folderReady) {
+    if (!s.isAdmin) return renderNotReady();
   }
-  if (r.name === 'browse') return renderBrowse(r.path, r.file);
-  return renderHome();
+  if (!canRead) return renderLogin();
+  if (r.name === 'search') return renderSearch(r.q);
+  return renderBrowse(r.path, r.file);
 }
 
 window.addEventListener('hashchange', render);
-// ปุ่ม "ลองอีกครั้ง" ในหน้าแจ้งเตือน (CSP ไม่อนุญาต onclick ใน HTML)
 app.addEventListener('click', (e) => {
-  if (e.target.closest('[data-retry]')) { state.session = null; state.series = null; render(); }
+  if (e.target.closest('[data-retry]')) { state.session = null; render(); }
 });
 document.addEventListener('keydown', (e) => {
   if (e.ctrlKey && e.shiftKey && (e.key === 'A' || e.key === 'a')) {
@@ -120,129 +105,183 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// ---------- ยังไม่ได้ Login ----------
-function statusPage(title = 'ยังไม่ได้ Login เข้าระบบ',
-  message = 'เบราว์เซอร์ของเครื่องนี้ยังไม่ได้ลงทะเบียนเข้าใช้คลังแบบ กรุณาติดต่อผู้เขียนโปรแกรม เพื่อเข้ามาตั้งค่าให้ครั้งเดียว หลังจากนั้นเปิดใช้งานได้ทันทีทุกครั้ง',
-  notLoggedIn = true) {
-  const s = state.session || {};
-  const email = s.authorEmail || 'premwit@daihen.co.th';
-  const subject = `[Control Drawings] ${notLoggedIn ? 'ขอลงทะเบียนเครื่อง' : 'ใช้งานไม่ได้'} (IP ${s.clientIp || '-'})`;
-  const body = `เรียน ผู้เขียนโปรแกรม\n\n${notLoggedIn ? 'เครื่องนี้ยังไม่ได้ Login เข้าระบบ Control Drawings รบกวนตั้งค่าให้ด้วยครับ/ค่ะ' : title + ' — ' + message}\n\nIP: ${s.clientIp || '-'}\nเบราว์เซอร์: ${browserName()}\nเวลา: ${new Date().toLocaleString('th-TH')}\n`;
-  const mailto = `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  return `
-  <main class="page-center">
-    <div class="brand-light">${LOGO_LIGHT}<span>Control Drawings</span></div>
-    <section class="sheet" aria-labelledby="st-title">
-      <div class="lock">${icon('lock')}</div>
-      <div>
-        <h1 id="st-title" class="display">${esc(title)}</h1>
-        <p style="margin:8px 0 0;font-size:15px">${esc(message)}</p>
-      </div>
-      <div class="boxes">
-        <div class="box cream">
-          <div class="box-label">ผู้เขียนโปรแกรม</div>
-          <strong style="overflow-wrap:anywhere">${esc(email)}</strong>
-          <div>กดปุ่มด้านล่างเพื่อส่งอีเมลแจ้งพร้อมข้อมูลเครื่องนี้</div>
-        </div>
-        <div class="box">
-          <div class="box-label">แจ้งข้อมูลนี้ให้ผู้เขียนโปรแกรม</div>
-          <div>IP เครื่องนี้: <strong>${esc(s.clientIp || '-')}</strong></div>
-          <div>เบราว์เซอร์: <strong>${esc(browserName())}</strong></div>
-        </div>
-      </div>
-      <div class="actions">
-        <a class="btn btn-primary btn-block" href="${esc(mailto)}">${icon('mail')}แจ้งผู้เขียนโปรแกรมทางอีเมล</a>
-        <button class="btn btn-secondary btn-block" type="button" data-retry>ลองอีกครั้ง</button>
-      </div>
-    </section>
-    <a class="small muted" href="#/admin">สำหรับผู้เขียนโปรแกรม: ลงทะเบียนเครื่องนี้ (Ctrl + Shift + A)</a>
+// ---------- หน้าเต็ม (เชื่อมต่อ / ยังไม่พร้อม) ----------
+function page(inner, wide) {
+  return `<main class="page-center">
+    <div class="brand-light">${LOGO('#141413')}<span>Control Drawings</span></div>
+    <section class="sheet${wide ? ' wide' : ''}">${inner}</section>
+    <a class="small muted" href="#/admin">สำหรับผู้เขียนโปรแกรม: ตั้งค่า (Ctrl + Shift + A)</a>
   </main>`;
 }
 
-// ---------- โครงหน้าจอหลัก ----------
-function shell(content, active) {
-  const series = state.series || [];
-  return `
-  <div class="shell">
-    <nav class="side" aria-label="เมนูหลัก">
-      <a class="brand" href="#/">${LOGO_DARK}<span><span class="brand-name">Control Drawings</span><br><span class="brand-sub">คลังแบบกลางของบริษัท</span></span></a>
-      <a class="nav ${active === 'home' ? 'active' : ''}" href="#/">${icon('home')}หน้าแรก</a>
-      <a class="nav ${active === 'browse' ? 'active' : ''}" href="${browseHash('')}">${icon('folder')}โปรเจกต์ทั้งหมด</a>
-      <div class="side-label">กลุ่มโปรเจกต์</div>
-      <div class="series-nav">
-        ${series.map((s) => `<a class="nav" href="${browseHash(s.path)}"><span>${esc(s.code)}</span><span class="nav-count">${s.projectCount}</span></a>`).join('')}
-      </div>
-      <div class="side-status">
-        <div class="ok"><span class="dot"></span>เชื่อมต่อคลังแบบแล้ว</div>
-        <div>${esc(state.session.registered ? 'เครื่อง: ' + state.session.deviceName : 'โหมดผู้เขียนโปรแกรม')}</div>
-        <div style="display:flex;align-items:center;gap:6px">${icon('lock', 'width="12" height="12"')}อ่านและดาวน์โหลดได้เท่านั้น</div>
-      </div>
-    </nav>
-    <main class="main" id="main">${content}</main>
+function contactBox() {
+  const s = state.session;
+  const subject = `[Control Drawings] ขอ User/Password เข้าระบบ (IP ${s.clientIp})`;
+  const body = `เรียน ผู้เขียนโปรแกรม\n\nเครื่องนี้ยังไม่ได้เชื่อมต่อกับ ${s.sharePath} รบกวนแจ้ง User/Password ด้วยครับ/ค่ะ\n\nIP: ${s.clientIp}\nเวลา: ${new Date().toLocaleString('th-TH')}\n`;
+  return `<div class="box cream">
+    <div class="box-label">ไม่มี User/Password? ติดต่อผู้เขียนโปรแกรม</div>
+    <a href="mailto:${esc(s.authorEmail)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}"
+       style="display:inline-flex;align-items:center;gap:6px;font-weight:500">${icon('mail')}${esc(s.authorEmail)}</a>
   </div>`;
 }
 
-async function loadSeries() {
-  if (!state.series) state.series = await api('/api/series');
-  return state.series;
+function renderLogin() {
+  const s = state.session;
+  app.innerHTML = page(`
+    <div class="lock">${icon('plug')}</div>
+    <div>
+      <h1 class="display">ยังไม่ได้เชื่อมต่อกับโฟลเดอร์กลาง</h1>
+      <p style="margin:8px 0 0;font-size:15px">เครื่องนี้ยังไม่ได้เชื่อมต่อกับ <strong style="color:var(--ink)">${esc(s.sharePath)}</strong> กรุณาใส่ User และ Password เพื่อเชื่อมต่อ — ใส่ครั้งเดียว เครื่องนี้จะจำไว้</p>
+    </div>
+    <form id="login" class="login-form">
+      <label class="field">User<input class="input" id="user" autocomplete="username" required></label>
+      <label class="field">Password<input class="input" id="pass" type="password" autocomplete="current-password" required></label>
+      <p class="error-text small" id="login-error" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit">เชื่อมต่อ</button>
+    </form>
+    ${contactBox()}`);
+  const user = document.getElementById('user');
+  user.focus();
+  document.getElementById('login').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await post('/api/login', { user: user.value, password: document.getElementById('pass').value });
+      state.session = null;
+      render();
+    } catch (err) {
+      document.getElementById('login-error').textContent = err.message;
+    }
+  };
 }
 
-// ---------- หน้าแรก ----------
-async function renderHome() {
-  app.innerHTML = shell('<div class="loading" style="min-height:40vh"><span class="spinner"></span></div>', 'home');
-  let series;
+function renderNotReady() {
+  app.innerHTML = page(`
+    <div class="lock">${icon('lock')}</div>
+    <h1 class="display">ระบบยังไม่พร้อมใช้งาน</h1>
+    <p style="margin:0">ผู้เขียนโปรแกรมยังไม่ได้เลือกโฟลเดอร์กลาง หรือเซิร์ฟเวอร์เปิดโฟลเดอร์ไม่ได้ กรุณาติดต่อผู้เขียนโปรแกรม</p>
+    ${contactBox()}
+    <button class="btn btn-secondary" type="button" data-retry>ลองอีกครั้ง</button>`);
+}
+
+// ---------- หน้าหลัก ----------
+function shell(content) {
+  const s = state.session;
+  return `
+  <header class="topbar">
+    <a class="brand" href="#/">${LOGO('#faf9f5')}<span class="brand-name">Control Drawings</span></a>
+    <span class="folder-chip" title="โฟลเดอร์กลาง">${icon('folder')}<span>${esc(s.folderPath || '')}</span></span>
+    <span class="topbar-right">
+      <span class="scan-status" id="scan-status">${esc(scanText(s.scan))}</span>
+      <button class="btn btn-dark" type="button" id="rescan" title="สแกนโฟลเดอร์กลางใหม่">${icon('refresh')}สแกนใหม่</button>
+      <button class="btn btn-dark" type="button" id="logout">ออกจากระบบ</button>
+    </span>
+  </header>
+  <main class="main">
+    <form class="search big" id="search-form" role="search">
+      <span class="sr-only">ค้นหาทุกไฟล์ในโฟลเดอร์กลาง</span>
+      ${icon('search')}<input class="input" id="q" type="search" autocomplete="off" placeholder="ค้นหาทุกไฟล์และโฟลเดอร์ เช่น EDP0009, wiring" value="${esc(state.query)}">
+    </form>
+    ${content}
+  </main>`;
+}
+
+function bindShell() {
+  document.getElementById('rescan').onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    document.getElementById('scan-status').textContent = 'กำลังสแกนโฟลเดอร์…';
+    try {
+      const scan = await post('/api/scan');
+      state.session.scan = scan;
+      state.listPath = null;
+      toast(scanText(scan));
+      render();
+    } catch (err) { toast(err.message); }
+  };
+  document.getElementById('logout').onclick = async () => {
+    await post('/api/logout').catch(() => {});
+    if (state.session.isAdmin) await post('/api/admin/logout').catch(() => {});
+    state.session = null;
+    location.hash = '#/';
+    render();
+  };
+  const q = document.getElementById('q');
+  document.getElementById('search-form').onsubmit = (e) => e.preventDefault();
+  let timer;
+  q.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      state.query = q.value;
+      location.hash = q.value.trim() ? '#/search?q=' + encodeURIComponent(q.value) : '#/';
+    }, 250);
+  };
+}
+
+function kindBadge(i) {
+  return `<span class="kind kind-${esc(i.kind)}">${i.isFolder ? icon('folder') : esc(i.extension.slice(0, 4) || 'FILE')}</span>`;
+}
+
+// ---------- ค้นหาทุกไฟล์ ----------
+async function renderSearch(q) {
+  state.query = q;
+  let data;
   try {
-    series = await loadSeries();
-  } catch (e) {
-    app.innerHTML = shell(`<p class="error-text">${esc(e.message)}</p>`, 'home');
+    data = await api('/api/search?q=' + encodeURIComponent(q));
+  } catch (err) {
+    if (err.status === 401) { state.session = null; return render(); }
+    app.innerHTML = shell(`<p class="error-text">${esc(err.message)}</p>`);
+    bindShell();
     return;
   }
-  const recent = loadRecent();
+  state.results = data.items;
   app.innerHTML = shell(`
-    <header>
-      <h1 class="display">คลังแบบ Control Drawing</h1>
-      <p class="muted" style="margin:6px 0 0">เลือกกลุ่มโปรเจกต์เพื่อดูและดาวน์โหลดแบบ — ไฟล์ในคลังกลางเปิดดูได้อย่างเดียว แก้ไขหรือลบไม่ได้</p>
-    </header>
-    <section aria-labelledby="series-h" style="display:flex;flex-direction:column;gap:12px">
-      <div style="display:flex;justify-content:space-between;align-items:baseline">
-        <h2 id="series-h" class="section">กลุ่มโปรเจกต์</h2>
-        <a class="small" href="${browseHash('')}">ดูโฟลเดอร์ทั้งหมด →</a>
-      </div>
-      <div class="cards">
-        ${series.map((s) => `
-          <a class="series-card" href="${browseHash(s.path)}" title="${esc(s.name)}">
-            <span class="top"><span class="code">${esc(s.code)}</span>${icon('folder')}</span>
-            <span class="small">${s.projectCount} โปรเจกต์</span>
-            <span class="small muted">อัปเดต ${esc(fmtDate(s.modified, false))}</span>
-          </a>`).join('') || '<p class="muted">ยังไม่มีโฟลเดอร์ในคลังแบบ</p>'}
-      </div>
-    </section>
-    ${recent.length ? `
-    <section class="panel" aria-labelledby="recent-h">
-      <h2 id="recent-h" class="section" style="margin-bottom:6px">เปิดล่าสุดในเครื่องนี้</h2>
-      ${recent.map((r) => `
-        <a class="row-link" href="${browseHash(parentOf(r.path), r.path)}">
-          ${icon('file')}<span class="name">${esc(r.name)}</span><span class="small muted">${esc(fmtDate(r.at))}</span>
-        </a>`).join('')}
-    </section>` : ''}
-  `, 'home');
+    <div class="title-row">
+      <h1 class="display">ผลการค้นหา “${esc(q)}”</h1>
+      <span class="small muted">${data.items.length >= 200 ? 'แสดง 200 รายการแรก' : data.items.length + ' รายการ'}</span>
+    </div>
+    <div class="split">
+      <section class="files" aria-label="ผลการค้นหา">
+        <div class="files-head" aria-hidden="true"><span></span><span>ชื่อ / ตำแหน่ง</span><span class="date">แก้ไขล่าสุด</span><span class="size">ขนาด</span></div>
+        <div class="file-list" id="file-list">
+          ${data.items.map((i) => `
+            <button class="file-row" type="button" data-path="${esc(i.path)}" title="${esc(i.path)}">
+              ${kindBadge(i)}
+              <span class="name">${esc(i.name)}<span class="where">${esc(parentOf(i.path) || state.session.folderName)}</span></span>
+              <span class="date">${esc(fmtDate(i.modified))}</span>
+              <span class="size">${esc(i.sizeText)}</span>
+            </button>`).join('') || `<div class="empty">ไม่พบ “${esc(q)}” ในโฟลเดอร์กลาง<br><span class="small">ถ้าเพิ่งเพิ่มไฟล์ ให้กด “สแกนใหม่”</span></div>`}
+        </div>
+      </section>
+      <section class="preview" id="preview" aria-label="ตัวอย่างไฟล์"></section>
+    </div>`);
+  bindShell();
+  const input = document.getElementById('q');
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  document.querySelectorAll('.file-row').forEach((row) => {
+    const item = data.items.find((i) => i.path === row.dataset.path);
+    row.onclick = () => {
+      if (item.isFolder) { state.query = ''; location.hash = browseHash(item.path); return; }
+      document.querySelectorAll('.file-row').forEach((r) => r.setAttribute('aria-selected', String(r === row)));
+      renderPreview(item, true);
+    };
+  });
+  renderPreview(null);
 }
 
-// ---------- หน้าดูไฟล์ ----------
+// ---------- เรียกดูโฟลเดอร์ ----------
 async function renderBrowse(path, file) {
+  state.query = '';
   if (state.listPath !== path) {
-    app.innerHTML = shell('<div class="loading" style="min-height:40vh"><span class="spinner"></span></div>', 'browse');
     try {
-      loadSeries().catch(() => {});
       state.list = await api(`/api/list?path=${encodeURIComponent(path)}`);
       state.listPath = path;
       state.filter = '';
-    } catch (e) {
+    } catch (err) {
+      if (err.status === 401) { state.session = null; return render(); }
       state.list = null;
       state.listPath = null;
-      app.innerHTML = shell(`
-        <a class="small" href="${browseHash(parentOf(path))}">← กลับ</a>
-        <p class="error-text">${esc(e.message)}</p>`, 'browse');
+      app.innerHTML = shell(`<a class="small" href="${browseHash(parentOf(path))}">← กลับ</a><p class="error-text">${esc(err.message)}</p>`);
+      bindShell();
       return;
     }
   }
@@ -253,21 +292,18 @@ async function renderBrowse(path, file) {
     <div class="toolbar">
       <button class="icon-btn" type="button" id="up" title="ขึ้นไปหนึ่งระดับ" aria-label="ขึ้นไปหนึ่งระดับ" ${list.path ? '' : 'disabled'}>${icon('up')}</button>
       <nav class="crumbs" aria-label="ตำแหน่งโฟลเดอร์">
-        ${list.crumbs.map((c, i) => i === list.crumbs.length - 1
+        ${list.crumbs.map((c, i) => (i === list.crumbs.length - 1
           ? `<span class="current">${esc(c.name)}</span>`
-          : `<a href="${browseHash(c.path)}">${esc(c.name)}</a><span aria-hidden="true">›</span>`).join('')}
+          : `<a href="${browseHash(c.path)}">${esc(c.name)}</a><span aria-hidden="true">›</span>`)).join('')}
       </nav>
-      <label class="search" style="flex:0 1 280px">
-        <span class="sr-only">ค้นหาในโฟลเดอร์นี้</span>
-        ${icon('search')}<input class="input" id="filter" type="search" placeholder="ค้นหาในโฟลเดอร์นี้" value="${esc(state.filter)}">
-      </label>
     </div>
     <div class="title-row">
       <h1 class="display">${esc(list.name)}</h1>
       <span class="small muted">${folders} โฟลเดอร์ · ${list.items.length - folders} ไฟล์</span>
       <span class="pill">${icon('lock')}อ่านและดาวน์โหลดได้เท่านั้น</span>
       <span class="title-actions">
-        <button class="btn btn-secondary btn-sm" type="button" id="refresh">${icon('refresh')}โหลดใหม่</button>
+        <label class="search filter-box"><span class="sr-only">กรองในโฟลเดอร์นี้</span>${icon('search')}
+          <input class="input" id="filter" type="search" placeholder="กรองในโฟลเดอร์นี้" value="${esc(state.filter)}"></label>
         <a class="btn btn-secondary btn-sm" href="${zipUrl(list.path)}" download>${icon('download')}ดาวน์โหลดทั้งโฟลเดอร์</a>
       </span>
     </div>
@@ -277,15 +313,13 @@ async function renderBrowse(path, file) {
         <div class="file-list" id="file-list" role="listbox" aria-label="ไฟล์และโฟลเดอร์"></div>
       </section>
       <section class="preview" id="preview" aria-label="ตัวอย่างไฟล์"></section>
-    </div>
-  `, 'browse');
-
+    </div>`);
+  bindShell();
   document.getElementById('up').onclick = () => { location.hash = browseHash(parentOf(list.path)); };
-  document.getElementById('refresh').onclick = () => { state.listPath = null; render(); };
   const filter = document.getElementById('filter');
   filter.oninput = () => { state.filter = filter.value; renderFileList(); };
   renderFileList();
-  renderPreview();
+  renderPreview(list.items.find((i) => i.path === state.selectedPath && !i.isFolder) || null);
 }
 
 function renderFileList() {
@@ -293,176 +327,169 @@ function renderFileList() {
   const f = state.filter.trim().toLowerCase();
   const items = state.list.items.filter((i) => !f || i.name.toLowerCase().includes(f));
   if (!items.length) {
-    box.innerHTML = `<div class="empty">${state.list.items.length ? 'ไม่พบชื่อที่ค้นหาในโฟลเดอร์นี้' : 'ไม่มีไฟล์ในโฟลเดอร์นี้'}</div>`;
+    box.innerHTML = `<div class="empty">${state.list.items.length ? 'ไม่พบชื่อที่กรองในโฟลเดอร์นี้' : 'ไม่มีไฟล์ในโฟลเดอร์นี้'}</div>`;
     return;
   }
   box.innerHTML = items.map((i) => `
     <button class="file-row" type="button" role="option" data-path="${esc(i.path)}" aria-selected="${i.path === state.selectedPath}" title="${esc(i.name)}">
-      <span class="kind kind-${esc(i.kind)}">${i.isFolder ? icon('folder') : esc(i.extension.slice(0, 4) || 'FILE')}</span>
+      ${kindBadge(i)}
       <span class="name">${esc(i.name)}</span>
       <span class="date">${esc(fmtDate(i.modified))}</span>
       <span class="size">${esc(i.sizeText)}</span>
     </button>`).join('');
   box.querySelectorAll('.file-row').forEach((row) => {
     const item = state.list.items.find((i) => i.path === row.dataset.path);
-    row.onclick = () => (item.isFolder ? (location.hash = browseHash(item.path)) : select(item));
-    row.ondblclick = () => { if (!item.isFolder) window.open(item.canPreview ? fileUrl(item.path) : fileUrl(item.path, true), '_blank', 'noopener'); };
+    row.onclick = () => {
+      if (item.isFolder) { location.hash = browseHash(item.path); return; }
+      state.selectedPath = item.path;
+      history.replaceState(null, '', browseHash(state.list.path, item.path));
+      box.querySelectorAll('.file-row').forEach((r) => r.setAttribute('aria-selected', String(r === row)));
+      renderPreview(item);
+    };
+    row.ondblclick = () => { if (!item.isFolder) window.open(fileUrl(item.path, !item.canPreview), '_blank', 'noopener'); };
     row.onkeydown = (e) => {
       if (e.key === 'Backspace' && state.list.path) { e.preventDefault(); location.hash = browseHash(parentOf(state.list.path)); }
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        const next = e.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling;
-        if (next) next.focus();
+        (e.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling)?.focus();
       }
     };
   });
 }
 
-function select(item) {
-  state.selectedPath = item.path;
-  history.replaceState(null, '', browseHash(state.list.path, item.path));
-  document.querySelectorAll('.file-row').forEach((r) => r.setAttribute('aria-selected', String(r.dataset.path === item.path)));
-  renderPreview();
-}
-
-function renderPreview() {
+function renderPreview(item, showLocation) {
   const pane = document.getElementById('preview');
-  const item = state.list.items.find((i) => i.path === state.selectedPath && !i.isFolder);
   if (!item) {
     pane.innerHTML = `
       <div class="preview-bar"><div class="info"><div class="pname">เลือกไฟล์เพื่อดูตัวอย่าง</div></div></div>
-      <div class="preview-body"><p class="preview-msg">คลิกไฟล์ทางซ้ายเพื่อดูตัวอย่าง PDF หรือดาวน์โหลด<br>ดับเบิลคลิกเพื่อเปิดในแท็บใหม่</p></div>`;
+      <div class="preview-body"><p class="preview-msg">คลิกไฟล์เพื่อดูตัวอย่าง PDF หรือดาวน์โหลด<br>ดับเบิลคลิกเพื่อเปิดในแท็บใหม่</p></div>`;
     return;
   }
-  addRecent(item);
   pane.innerHTML = `
     <div class="preview-bar">
       <div class="info">
         <div class="pname">${esc(item.name)}</div>
-        <div class="pmeta">${esc(item.extension)} · ${esc(item.sizeText)} · แก้ไขล่าสุด ${esc(fmtDate(item.modified))}</div>
+        <div class="pmeta">${esc(item.extension)} · ${esc(item.sizeText)} · ${esc(fmtDate(item.modified))}</div>
       </div>
+      ${showLocation ? `<a class="btn btn-dark" href="${browseHash(parentOf(item.path), item.path)}">${icon('folder')}ไปที่โฟลเดอร์</a>` : ''}
       ${item.canPreview ? `<a class="btn btn-dark" href="${fileUrl(item.path)}" target="_blank" rel="noopener">${icon('open')}เปิดในแท็บใหม่</a>` : ''}
       <a class="btn btn-primary btn-sm" href="${fileUrl(item.path, true)}" download>${icon('download')}ดาวน์โหลด</a>
     </div>
     <div class="preview-body">
       ${item.canPreview
         ? `<iframe src="${fileUrl(item.path)}" title="ตัวอย่าง ${esc(item.name)}"></iframe>`
-        : `<p class="preview-msg">ไฟล์ ${esc(item.extension)} ดูตัวอย่างในเบราว์เซอร์ไม่ได้ — กด "ดาวน์โหลด" แล้วเปิดด้วยโปรแกรมในเครื่อง</p>`}
+        : `<p class="preview-msg">ไฟล์ ${esc(item.extension)} ดูตัวอย่างในเบราว์เซอร์ไม่ได้ — กด “ดาวน์โหลด” แล้วเปิดด้วยโปรแกรมในเครื่อง</p>`}
     </div>
     <div class="preview-note">ไฟล์ที่ดาวน์โหลดเป็นสำเนา แก้ไขในเครื่องตัวเองได้โดยไม่กระทบไฟล์ต้นฉบับ</div>`;
 }
 
-// ---------- ผู้เขียนโปรแกรม ----------
+// ---------- ตั้งค่า (ผู้เขียนโปรแกรม) ----------
+let pickerPath = null;
+
 async function renderAdmin() {
   const s = state.session;
   if (!s.isAdmin) {
-    app.innerHTML = `
-    <main class="page-center">
-      <div class="brand-light">${LOGO_LIGHT}<span>Control Drawings</span></div>
-      <form class="sheet" id="login" style="max-width:420px">
-        <span class="badge-admin">ผู้เขียนโปรแกรมเท่านั้น</span>
-        <h1 class="display">เข้าสู่หน้าผู้ดูแล</h1>
-        <label class="field">รหัสผ่านผู้เขียนโปรแกรม
-          <input class="input" type="password" id="pw" autocomplete="current-password" required>
-        </label>
+    app.innerHTML = page(`
+      <span class="badge-admin">ผู้เขียนโปรแกรมเท่านั้น</span>
+      <h1 class="display">ตั้งค่า Control Drawings</h1>
+      <form id="admin-login" class="login-form">
+        <label class="field">รหัสผ่านผู้เขียนโปรแกรม<input class="input" type="password" id="pw" autocomplete="current-password" required></label>
         <p class="error-text small" id="login-error" role="alert"></p>
-        <button class="btn btn-primary btn-block" type="submit">เข้าสู่ระบบ</button>
-        <a class="small" href="#/">← กลับ</a>
+        <button class="btn btn-primary btn-block" type="submit">เข้าสู่การตั้งค่า</button>
       </form>
-    </main>`;
+      <a class="small" href="#/">← กลับ</a>`);
     const pw = document.getElementById('pw');
     pw.focus();
-    document.getElementById('login').onsubmit = async (e) => {
+    document.getElementById('admin-login').onsubmit = async (e) => {
       e.preventDefault();
       try {
-        await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: pw.value }) });
+        await post('/api/admin/login', { password: pw.value });
         state.session = null;
         render();
-      } catch (err) {
-        document.getElementById('login-error').textContent = err.message;
-      }
+      } catch (err) { document.getElementById('login-error').textContent = err.message; }
     };
     return;
   }
 
-  let devices = [];
-  try { devices = await api('/api/admin/devices'); } catch (e) { toast(e.message); }
-  app.innerHTML = `
-  <main class="page-center" style="justify-content:flex-start">
-    <div class="brand-light">${LOGO_LIGHT}<span>Control Drawings</span></div>
-    <section class="sheet wide">
-      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
-        <span class="badge-admin">ผู้เขียนโปรแกรมเท่านั้น</span>
-        <span style="margin-left:auto;display:flex;gap:8px">
-          <a class="btn btn-secondary btn-sm" href="#/">ไปหน้าแรก</a>
-          <button class="btn btn-secondary btn-sm" type="button" id="logout">ออกจากระบบผู้ดูแล</button>
-        </span>
-      </div>
-      <h1 class="display">ลงทะเบียนเครื่อง</h1>
-      ${s.registered
-        ? `<div class="box cream">เบราว์เซอร์นี้ลงทะเบียนแล้วในชื่อ <strong>${esc(s.deviceName)}</strong> — ผู้ใช้เปิดคลังแบบได้ทันที</div>`
-        : `<form id="register" style="display:flex;flex-direction:column;gap:12px">
-            <p style="margin:0">ตั้งชื่อเครื่องนี้ แล้วกดลงทะเบียน — <strong>เบราว์เซอร์นี้</strong>จะเปิดคลังแบบได้ทันทีและจำไว้ตลอด (IP ปัจจุบัน ${esc(s.clientIp)})</p>
-            <label class="field">ชื่อเครื่อง (เช่น ชื่อคอมพิวเตอร์ หรือ ชื่อผู้ใช้ + แผนก)
-              <input class="input" id="dev-name" maxlength="80" required placeholder="เช่น PC-ENG-014 สมชาย">
-            </label>
-            <p class="error-text small" id="reg-error" role="alert"></p>
-            <button class="btn btn-primary" type="submit" style="align-self:flex-start">ลงทะเบียนเบราว์เซอร์นี้</button>
-          </form>`}
-      <div class="warn">
-        <span>การลงทะเบียนผูกกับ<strong>เบราว์เซอร์</strong>ของเครื่อง ถ้าผู้ใช้ล้างข้อมูลเบราว์เซอร์ (cookies) หรือเปลี่ยนไปใช้เบราว์เซอร์อื่น จะต้องลงทะเบียนใหม่ — ลบรายการเดิมด้านล่างได้</span>
-      </div>
-      <h2 class="section">เครื่องที่ลงทะเบียนแล้ว (${devices.length})</h2>
-      <div class="table-wrap">
-        <table class="table">
-          <thead><tr><th>ชื่อเครื่อง</th><th>ลงทะเบียนเมื่อ</th><th>ใช้งานล่าสุด</th><th>IP ตอนลงทะเบียน</th><th></th></tr></thead>
-          <tbody>
-            ${devices.map((d) => `
-              <tr>
-                <td><strong style="color:var(--ink)">${esc(d.name)}</strong>${d.isThisBrowser ? '<span class="tag">เบราว์เซอร์นี้</span>' : ''}</td>
-                <td>${esc(fmtDate(d.created))}</td>
-                <td>${esc(fmtDate(d.lastSeen))}</td>
-                <td>${esc(d.createdFromIp)}</td>
-                <td style="text-align:right"><button class="link-btn" type="button" data-revoke="${esc(d.id)}" data-name="${esc(d.name)}">ยกเลิก</button></td>
-              </tr>`).join('') || '<tr><td colspan="5" class="muted">ยังไม่มีเครื่องที่ลงทะเบียน</td></tr>'}
-          </tbody>
-        </table>
+  let settings;
+  try { settings = await api('/api/admin/settings'); } catch (err) { toast(err.message); return; }
+  if (pickerPath === null) pickerPath = parentOf(settings.rootFolder || '');
+  let folders = { path: pickerPath, parent: '', folders: [] };
+  try { folders = await api('/api/admin/folders?path=' + encodeURIComponent(pickerPath)); } catch (err) { toast(err.message); }
+  const crumbs = [{ name: settings.sharePathDisplay, path: '' }];
+  folders.path.split('/').filter(Boolean).reduce((acc, part) => {
+    const p = acc ? acc + '/' + part : part;
+    crumbs.push({ name: part, path: p });
+    return p;
+  }, '');
+
+  app.innerHTML = page(`
+    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+      <span class="badge-admin">ผู้เขียนโปรแกรมเท่านั้น</span>
+      <span style="margin-left:auto;display:flex;gap:8px">
+        <a class="btn btn-secondary btn-sm" href="#/">ไปหน้าหลัก</a>
+        <button class="btn btn-secondary btn-sm" type="button" id="admin-logout">ออกจากการตั้งค่า</button>
+      </span>
+    </div>
+    <h1 class="display">ตั้งค่า</h1>
+
+    <section class="settings-block" aria-labelledby="f-h">
+      <h2 id="f-h" class="section">1. โฟลเดอร์กลางที่จะอ่าน</h2>
+      <div class="box cream">ปัจจุบัน: <strong style="overflow-wrap:anywhere">${esc(settings.folderPath || 'ยังไม่ได้เลือก')}</strong><br>
+        <span class="small">${esc(scanText(settings.scan))}</span></div>
+      <div class="picker">
+        <div class="crumbs">${crumbs.map((c, i) => (i === crumbs.length - 1
+          ? `<span class="current">${esc(c.name)}</span>`
+          : `<button class="link-btn" type="button" data-nav="${esc(c.path)}">${esc(c.name)}</button><span aria-hidden="true">›</span>`)).join('')}</div>
+        <div class="picker-list">
+          ${folders.folders.map((f) => `
+            <div class="picker-row">
+              <button class="link-btn picker-open" type="button" data-nav="${esc(f.path)}">${icon('folder')}${esc(f.name)}</button>
+              <button class="btn btn-secondary btn-sm" type="button" data-choose="${esc(f.path)}">เลือกโฟลเดอร์นี้</button>
+            </div>`).join('') || '<div class="empty">ไม่มีโฟลเดอร์ย่อย</div>'}
+        </div>
       </div>
     </section>
-  </main>`;
 
-  document.getElementById('logout').onclick = async () => {
-    await api('/api/admin/logout', { method: 'POST', body: '{}' }).catch(() => {});
+    <section class="settings-block" aria-labelledby="v-h">
+      <h2 id="v-h" class="section">2. User / Password สำหรับเชื่อมต่อ</h2>
+      <p class="small muted" style="margin:0">เครื่องที่ยังไม่ได้เชื่อมต่อจะถูกถาม User/Password นี้ครั้งแรก · ${settings.viewerUser ? `ปัจจุบัน: <strong>${esc(settings.viewerUser)}</strong> — เปลี่ยนแล้วทุกเครื่องต้องใส่ใหม่` : '<strong>ยังไม่ได้ตั้ง</strong>'}</p>
+      <form id="viewer" class="viewer-form">
+        <label class="field">User<input class="input" id="v-user" value="${esc(settings.viewerUser || '')}" required maxlength="50"></label>
+        <label class="field">Password (อย่างน้อย 6 ตัวอักษร)<input class="input" id="v-pass" type="password" required minlength="6" autocomplete="new-password"></label>
+        <button class="btn btn-primary" type="submit">บันทึก User/Password</button>
+      </form>
+      <p class="error-text small" id="viewer-error" role="alert"></p>
+    </section>`, true);
+
+  document.getElementById('admin-logout').onclick = async () => {
+    await post('/api/admin/logout').catch(() => {});
     state.session = null;
     location.hash = '#/';
-    render();
   };
-  const reg = document.getElementById('register');
-  if (reg) {
-    document.getElementById('dev-name').focus();
-    reg.onsubmit = async (e) => {
-      e.preventDefault();
-      try {
-        const r = await api('/api/admin/register', { method: 'POST', body: JSON.stringify({ name: document.getElementById('dev-name').value }) });
-        state.session = null;
-        toast(`ลงทะเบียน "${r.name}" แล้ว`);
-        render();
-      } catch (err) {
-        document.getElementById('reg-error').textContent = err.message;
-      }
-    };
-  }
-  document.querySelectorAll('[data-revoke]').forEach((b) => {
+  app.querySelectorAll('[data-nav]').forEach((b) => { b.onclick = () => { pickerPath = b.dataset.nav; renderAdmin(); }; });
+  app.querySelectorAll('[data-choose]').forEach((b) => {
     b.onclick = async () => {
-      if (!confirm(`ยกเลิกการลงทะเบียน "${b.dataset.name}"?\nเครื่องนั้นจะเปิดคลังแบบไม่ได้จนกว่าจะลงทะเบียนใหม่`)) return;
+      b.disabled = true;
+      b.textContent = 'กำลังสแกน…';
       try {
-        await api(`/api/admin/devices/${encodeURIComponent(b.dataset.revoke)}`, { method: 'DELETE' });
+        const r = await post('/api/admin/folder', { path: b.dataset.choose });
         state.session = null;
-        toast('ยกเลิกแล้ว');
+        state.listPath = null;
+        toast(`เลือก ${r.folderPath} แล้ว — ${scanText(r.scan)}`);
         render();
-      } catch (err) { toast(err.message); }
+      } catch (err) { toast(err.message); b.disabled = false; }
     };
   });
+  document.getElementById('viewer').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await post('/api/admin/viewer', { user: document.getElementById('v-user').value, password: document.getElementById('v-pass').value });
+      state.session = null;
+      toast('บันทึก User/Password แล้ว');
+      render();
+    } catch (err) { document.getElementById('viewer-error').textContent = err.message; }
+  };
 }
 
 render();

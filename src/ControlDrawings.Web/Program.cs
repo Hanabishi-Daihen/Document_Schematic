@@ -1,5 +1,4 @@
 using System.IO.Compression;
-using System.Net;
 using System.Text;
 using ControlDrawings.Core;
 using Microsoft.AspNetCore.Http.Features;
@@ -12,15 +11,18 @@ builder.Services.AddSingleton(sp => AppOptions.From(sp.GetRequiredService<IConfi
 builder.Services.AddSingleton(sp =>
 {
     var o = sp.GetRequiredService<AppOptions>();
-    return new Library(o.LibraryRoot, o.LibraryName);
+    return new SettingsStore(o.ConfigDir, o.DefaultFolder);
 });
-builder.Services.AddSingleton(sp => new DeviceRegistry(sp.GetRequiredService<AppOptions>().ConfigDir, () => DateTime.UtcNow));
+builder.Services.AddSingleton(sp => new ViewerAuth(sp.GetRequiredService<SettingsStore>(),
+    sp.GetRequiredService<AppOptions>().ConfigDir, () => DateTime.UtcNow));
 builder.Services.AddSingleton(sp => new AdminAuth(sp.GetRequiredService<AppOptions>().AdminPassword, () => DateTime.UtcNow));
+builder.Services.AddSingleton<LibraryState>();
+builder.Services.AddHostedService<PeriodicScan>();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase);
 
 var app = builder.Build();
 
-const string DeviceCookie = "cd_device";
+const string ViewerCookie = "cd_login";
 const string AdminCookie = "cd_admin";
 var contentTypes = new FileExtensionContentTypeProvider();
 
@@ -57,19 +59,21 @@ app.UseDefaultFiles();
 app.UseStaticFiles(staticOptions);
 app.UseRouting();
 
-Device? CurrentDevice(HttpContext ctx) =>
-    ctx.RequestServices.GetRequiredService<DeviceRegistry>().FindByToken(ctx.Request.Cookies[DeviceCookie]);
+string? CurrentUser(HttpContext ctx) =>
+    ctx.RequestServices.GetRequiredService<ViewerAuth>().Validate(ctx.Request.Cookies[ViewerCookie]);
 
 bool IsAdmin(HttpContext ctx) =>
     ctx.RequestServices.GetRequiredService<AdminAuth>().IsValid(ctx.Request.Cookies[AdminCookie]);
 
-bool CanRead(HttpContext ctx) => CurrentDevice(ctx) is not null || IsAdmin(ctx);
+bool CanRead(HttpContext ctx) => CurrentUser(ctx) is not null || IsAdmin(ctx);
 
 string ClientIp(HttpContext ctx) => ctx.Connection.RemoteIpAddress is { } ip
     ? (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString()
     : "unknown";
 
-IResult NotRegistered() => Results.Json(new { error = "ยังไม่ได้ Login เข้าระบบ ให้ติดต่อผู้เขียนโปรแกรม" }, statusCode: 401);
+IResult NotLoggedIn() => Results.Json(new { error = "ยังไม่ได้เชื่อมต่อ กรุณาใส่ User และ Password" }, statusCode: 401);
+IResult NotAdmin() => Results.Json(new { error = "ต้องเข้าสู่ระบบผู้เขียนโปรแกรมก่อน" }, statusCode: 401);
+IResult NoFolder() => Results.Json(new { error = "ผู้เขียนโปรแกรมยังไม่ได้เลือกโฟลเดอร์กลาง หรือเปิดโฟลเดอร์ไม่ได้" }, statusCode: 503);
 
 IResult LibraryError(ShareException ex) => ex.Kind == ShareErrorKind.NotFound
     ? Results.Json(new { error = ex.Message }, statusCode: 404)
@@ -98,43 +102,64 @@ CookieOptions CookieFor(TimeSpan lifetime, HttpContext ctx) => new()
     IsEssential = true,
 };
 
+IResult LoginResponse(LoginResult result, Func<IResult> ok, string notConfigured) => result switch
+{
+    LoginResult.Ok => ok(),
+    LoginResult.LockedOut => Results.Json(new { error = "ใส่รหัสผิดหลายครั้งเกินไป กรุณารอ 10 นาที" }, statusCode: 429),
+    LoginResult.NotConfigured => Results.Json(new { error = notConfigured }, statusCode: 503),
+    _ => Results.Json(new { error = "User หรือ Password ไม่ถูกต้อง" }, statusCode: 401),
+};
+
+object ScanInfo(LibraryState state) => new
+{
+    ScannedAt = state.Index.ScannedAtUtc == DateTime.MinValue ? (DateTime?)null : state.Index.ScannedAtUtc,
+    Files = state.Index.FileCount,
+    Folders = state.Index.FolderCount,
+    state.IsScanning,
+    state.Index.Error,
+};
+
 var api = app.MapGroup("/api");
 
-api.MapGet("/session", (HttpContext ctx, Library lib, AdminAuth auth, AppOptions options) =>
+api.MapGet("/session", (HttpContext ctx, LibraryState state, SettingsStore settings, AdminAuth admin, AppOptions o) =>
 {
-    var device = CurrentDevice(ctx);
+    var s = settings.Load();
     return Results.Json(new
     {
-        Registered = device is not null,
-        DeviceName = device?.Name,
+        User = CurrentUser(ctx),
         IsAdmin = IsAdmin(ctx),
-        AdminConfigured = auth.IsConfigured,
-        AuthorEmail = options.AuthorEmail,
+        AdminConfigured = admin.IsConfigured,
+        ViewerConfigured = s.HasViewerAccount,
+        FolderReady = state.Library is { IsAvailable: true },
+        SharePath = o.ShareDisplay,
+        FolderPath = state.DisplayPath,
+        FolderName = state.Library?.DisplayName,
+        o.AuthorEmail,
         ClientIp = ClientIp(ctx),
-        LibraryName = lib.DisplayName,
-        LibraryAvailable = lib.IsAvailable,
+        Scan = ScanInfo(state),
     });
 });
 
-api.MapGet("/series", (HttpContext ctx, Library lib) =>
+api.MapPost("/login", (HttpContext ctx, ViewerAuth auth, LoginRequest body) =>
 {
-    if (!CanRead(ctx)) return NotRegistered();
-    try
+    var (result, token) = auth.Login(body.User, body.Password, ClientIp(ctx));
+    return LoginResponse(result, () =>
     {
-        return Results.Json(lib.Series().Select(s => new
-        {
-            s.Code, s.Name, Path = s.RelativePath, s.ProjectCount, Modified = s.ModifiedUtc,
-        }));
-    }
-    catch (ShareException ex)
-    {
-        return LibraryError(ex);
-    }
+        ctx.Response.Cookies.Append(ViewerCookie, token!, CookieFor(ViewerAuth.TokenLifetime, ctx));
+        return Results.Json(new { ok = true });
+    }, "ผู้เขียนโปรแกรมยังไม่ได้ตั้ง User/Password ของระบบ");
 });
 
-api.MapGet("/list", (HttpContext ctx, Library lib, string? path) =>
+api.MapPost("/logout", (HttpContext ctx) =>
 {
-    if (!CanRead(ctx)) return NotRegistered();
+    ctx.Response.Cookies.Delete(ViewerCookie, new CookieOptions { Path = "/" });
+    return Results.Json(new { ok = true });
+});
+
+api.MapGet("/list", (HttpContext ctx, LibraryState state, string? path) =>
+{
+    if (!CanRead(ctx)) return NotLoggedIn();
+    if (state.Library is not { IsAvailable: true } lib) return NoFolder();
     try
     {
         var rel = (path ?? "").Trim('/');
@@ -160,21 +185,34 @@ api.MapGet("/list", (HttpContext ctx, Library lib, string? path) =>
     }
 });
 
-// เปิดดู (PDF/รูป) หรือดาวน์โหลดไฟล์ — ไฟล์ชนิดอื่นบังคับดาวน์โหลดเสมอ (กันไฟล์ HTML/SVG ทำงานในหน้าเว็บ)
-api.MapGet("/file", (HttpContext ctx, Library lib, string? path, bool? download) =>
+api.MapGet("/search", (HttpContext ctx, LibraryState state, string? q) =>
 {
-    if (!CanRead(ctx)) return NotRegistered();
+    if (!CanRead(ctx)) return NotLoggedIn();
+    var results = state.Index.Search(q ?? "");
+    return Results.Json(new { Query = q ?? "", Items = results.Select(ToDto), Scan = ScanInfo(state) });
+});
+
+api.MapPost("/scan", async (HttpContext ctx, LibraryState state) =>
+{
+    if (!CanRead(ctx)) return NotLoggedIn();
+    await state.RescanAsync();
+    return Results.Json(ScanInfo(state));
+});
+
+// เปิดดู (PDF/รูป) หรือดาวน์โหลดไฟล์ — ไฟล์ชนิดอื่นบังคับดาวน์โหลดเสมอ (กันไฟล์ HTML/SVG ทำงานในหน้าเว็บ)
+api.MapGet("/file", (HttpContext ctx, LibraryState state, string? path, bool? download) =>
+{
+    if (!CanRead(ctx)) return NotLoggedIn();
+    if (state.Library is not { IsAvailable: true } lib) return NoFolder();
     try
     {
         var file = lib.GetFile(path ?? "");
-        var inline = download != true && LibraryItem.KindOf(file.Extension.TrimStart('.')) is FileKind.Pdf or FileKind.Image
-                     && !file.Extension.Equals(".svg", StringComparison.OrdinalIgnoreCase);
+        var inline = download != true && LibraryItem.KindOf(file.Extension.TrimStart('.')) is FileKind.Pdf or FileKind.Image;
         if (!contentTypes.TryGetContentType(file.Name, out var type)) type = "application/octet-stream";
         if (!inline && type.StartsWith("text/", StringComparison.Ordinal)) type = "application/octet-stream";
         ctx.Response.Headers.ContentDisposition = ContentDisposition(inline ? "inline" : "attachment", file.Name);
         ctx.Response.Headers.CacheControl = "private, no-cache";
-        return Results.File(file.FullName, type, enableRangeProcessing: true,
-            lastModified: file.LastWriteTimeUtc);
+        return Results.File(file.FullName, type, enableRangeProcessing: true, lastModified: file.LastWriteTimeUtc);
     }
     catch (ShareException ex)
     {
@@ -183,23 +221,22 @@ api.MapGet("/file", (HttpContext ctx, Library lib, string? path, bool? download)
 });
 
 // ดาวน์โหลดทั้งโฟลเดอร์เป็น zip (สร้างระหว่างส่ง ไม่เขียนไฟล์ชั่วคราวลงเซิร์ฟเวอร์)
-api.MapGet("/zip", async (HttpContext ctx, Library lib, string? path) =>
+api.MapGet("/zip", async (HttpContext ctx, LibraryState state, string? path) =>
 {
-    if (!CanRead(ctx)) { await NotRegistered().ExecuteAsync(ctx); return; }
+    if (!CanRead(ctx)) { await NotLoggedIn().ExecuteAsync(ctx); return; }
+    if (state.Library is not { IsAvailable: true } lib) { await NoFolder().ExecuteAsync(ctx); return; }
+    var prefix = (path ?? "").Trim('/');
     IReadOnlyList<(LibraryItem Item, FileInfo File)> files;
-    string name;
     try
     {
-        var rel = (path ?? "").Trim('/');
-        files = lib.FilesUnder(rel);
-        name = rel.Length == 0 ? lib.DisplayName : rel.Split('/')[^1];
+        files = lib.FilesUnder(prefix);
     }
     catch (ShareException ex)
     {
         await LibraryError(ex).ExecuteAsync(ctx);
         return;
     }
-    var prefix = (path ?? "").Trim('/');
+    var name = prefix.Length == 0 ? lib.DisplayName : prefix.Split('/')[^1];
     ctx.Features.Get<IHttpBodyControlFeature>()!.AllowSynchronousIO = true;
     ctx.Response.ContentType = "application/zip";
     ctx.Response.Headers.ContentDisposition = ContentDisposition("attachment", name + ".zip");
@@ -207,8 +244,7 @@ api.MapGet("/zip", async (HttpContext ctx, Library lib, string? path) =>
     foreach (var (item, file) in files)
     {
         ctx.RequestAborted.ThrowIfCancellationRequested();
-        var entryName = prefix.Length == 0 ? item.RelativePath : item.RelativePath[(prefix.Length + 1)..];
-        var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
+        var entry = zip.CreateEntry(prefix.Length == 0 ? item.RelativePath : item.RelativePath[(prefix.Length + 1)..], CompressionLevel.Fastest);
         entry.LastWriteTime = file.LastWriteTime;
         await using var source = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 16, true);
         await using var target = entry.Open();
@@ -216,23 +252,16 @@ api.MapGet("/zip", async (HttpContext ctx, Library lib, string? path) =>
     }
 });
 
-// ---------- ผู้เขียนโปรแกรม ----------
+// ---------- หน้าตั้งค่า (ผู้เขียนโปรแกรม) ----------
 
-api.MapPost("/admin/login", (HttpContext ctx, AdminAuth auth, LoginRequest body) =>
+api.MapPost("/admin/login", (HttpContext ctx, AdminAuth auth, AdminLoginRequest body) =>
 {
     var (result, session) = auth.Login(body.Password, ClientIp(ctx));
-    switch (result)
+    return LoginResponse(result, () =>
     {
-        case AdminAuth.LoginResult.Ok:
-            ctx.Response.Cookies.Append(AdminCookie, session!, CookieFor(AdminAuth.SessionLifetime, ctx));
-            return Results.Json(new { ok = true });
-        case AdminAuth.LoginResult.LockedOut:
-            return Results.Json(new { error = "ใส่รหัสผิดหลายครั้งเกินไป กรุณารอ 10 นาที" }, statusCode: 429);
-        case AdminAuth.LoginResult.NotConfigured:
-            return Results.Json(new { error = "ยังไม่ได้ตั้งรหัสผ่านผู้เขียนโปรแกรม (ADMIN_PASSWORD อย่างน้อย 8 ตัวอักษร) ในการตั้งค่า container" }, statusCode: 503);
-        default:
-            return Results.Json(new { error = "รหัสผ่านไม่ถูกต้อง" }, statusCode: 401);
-    }
+        ctx.Response.Cookies.Append(AdminCookie, session!, CookieFor(AdminAuth.SessionLifetime, ctx));
+        return Results.Json(new { ok = true });
+    }, "ยังไม่ได้ตั้ง ADMIN_PASSWORD (อย่างน้อย 8 ตัวอักษร) ในการตั้งค่า container");
 });
 
 api.MapPost("/admin/logout", (HttpContext ctx, AdminAuth auth) =>
@@ -242,38 +271,63 @@ api.MapPost("/admin/logout", (HttpContext ctx, AdminAuth auth) =>
     return Results.Json(new { ok = true });
 });
 
-api.MapPost("/admin/register", (HttpContext ctx, DeviceRegistry registry, RegisterRequest body) =>
+api.MapGet("/admin/settings", (HttpContext ctx, SettingsStore settings, AppOptions o, LibraryState state) =>
 {
-    if (!IsAdmin(ctx)) return Results.Json(new { error = "ต้องเข้าสู่ระบบผู้เขียนโปรแกรมก่อน" }, statusCode: 401);
+    if (!IsAdmin(ctx)) return NotAdmin();
+    var s = settings.Load();
+    return Results.Json(new { o.SharePath, SharePathDisplay = o.ShareDisplay, s.RootFolder, FolderPath = state.DisplayPath, s.ViewerUser, Scan = ScanInfo(state) });
+});
+
+// รายการโฟลเดอร์ใน share สำหรับเลือกโฟลเดอร์กลาง
+api.MapGet("/admin/folders", (HttpContext ctx, LibraryState state, string? path) =>
+{
+    if (!IsAdmin(ctx)) return NotAdmin();
     try
     {
-        var (device, token) = registry.Register(body.Name ?? "", ClientIp(ctx));
-        ctx.Response.Cookies.Append(DeviceCookie, token, CookieFor(TimeSpan.FromDays(3650), ctx));
-        return Results.Json(new { ok = true, device.Name });
+        var rel = (path ?? "").Trim('/');
+        var folders = state.Share.List(rel).Where(i => i.IsFolder).Select(i => new { i.Name, Path = i.RelativePath });
+        return Results.Json(new { Path = rel, Parent = rel.Contains('/') ? rel[..rel.LastIndexOf('/')] : "", Folders = folders });
+    }
+    catch (ShareException ex)
+    {
+        return LibraryError(ex);
+    }
+});
+
+api.MapPost("/admin/folder", async (HttpContext ctx, SettingsStore settings, LibraryState state, FolderRequest body) =>
+{
+    if (!IsAdmin(ctx)) return NotAdmin();
+    var rel = (body.Path ?? "").Replace('\\', '/').Trim('/');
+    try
+    {
+        if (rel.Length == 0 || !Directory.Exists(state.Share.Resolve(rel)))
+            return Results.Json(new { error = "เลือกโฟลเดอร์ไม่ได้" }, statusCode: 400);
+    }
+    catch (ShareException)
+    {
+        return Results.Json(new { error = "เลือกโฟลเดอร์ไม่ได้" }, statusCode: 400);
+    }
+    settings.SetRootFolder(rel);
+    await state.RescanAsync();
+    return Results.Json(new { ok = true, FolderPath = state.DisplayPath, Scan = ScanInfo(state) });
+});
+
+api.MapPost("/admin/viewer", (HttpContext ctx, SettingsStore settings, ViewerRequest body) =>
+{
+    if (!IsAdmin(ctx)) return NotAdmin();
+    try
+    {
+        var s = settings.SetViewerAccount(body.User ?? "", body.Password ?? "");
+        return Results.Json(new { ok = true, s.ViewerUser });
     }
     catch (ArgumentException ex)
     {
-        return Results.Json(new { error = ex.Message.Split(" (")[0] }, statusCode: 400);
+        return Results.Json(new { error = ex.Message }, statusCode: 400);
     }
 });
 
-api.MapGet("/admin/devices", (HttpContext ctx, DeviceRegistry registry) =>
-{
-    if (!IsAdmin(ctx)) return Results.Json(new { error = "ต้องเข้าสู่ระบบผู้เขียนโปรแกรมก่อน" }, statusCode: 401);
-    var current = CurrentDevice(ctx)?.Id;
-    return Results.Json(registry.All().Select(d => new
-    {
-        d.Id, d.Name, Created = d.CreatedUtc, LastSeen = d.LastSeenUtc, d.CreatedFromIp, IsThisBrowser = d.Id == current,
-    }));
-});
-
-api.MapDelete("/admin/devices/{id}", (HttpContext ctx, DeviceRegistry registry, string id) =>
-{
-    if (!IsAdmin(ctx)) return Results.Json(new { error = "ต้องเข้าสู่ระบบผู้เขียนโปรแกรมก่อน" }, statusCode: 401);
-    return registry.Revoke(id) ? Results.Json(new { ok = true }) : Results.NotFound();
-});
-
-app.MapGet("/healthz", (Library lib) => lib.IsAvailable ? Results.Text("ok") : Results.Text("library not mounted", statusCode: 503));
+app.MapGet("/healthz", (LibraryState state) =>
+    state.Share.IsAvailable ? Results.Text("ok") : Results.Text("share not mounted", statusCode: 503));
 app.MapFallbackToFile("index.html", staticOptions);
 
 app.Run();
@@ -284,17 +338,100 @@ static string ContentDisposition(string kind, string fileName)
     return $"{kind}; filename=\"{ascii}\"; filename*=UTF-8''{Uri.EscapeDataString(fileName)}";
 }
 
-public sealed record AppOptions(string LibraryRoot, string LibraryName, string ConfigDir, string AuthorEmail, string AdminPassword)
+public sealed record AppOptions(string SharePath, string ShareDisplay, string DefaultFolder, string ConfigDir,
+    string AuthorEmail, string AdminPassword, int ScanMinutes)
 {
     public static AppOptions From(IConfiguration c) => new(
-        c["LIBRARY_ROOT"] ?? "/data",
-        c["LIBRARY_NAME"] ?? "3 CONTROL DRAWINGS",
+        c["SHARE_ROOT"] ?? "/share",
+        c["SHARE_DISPLAY"] ?? @"\\192.168.0.26\control-ds",
+        c["DEFAULT_FOLDER"] ?? "3 CONTROL DRAWINGS",
         c["CONFIG_DIR"] ?? "/config",
         c["AUTHOR_EMAIL"] ?? "premwit@daihen.co.th",
-        c["ADMIN_PASSWORD"] ?? "");
+        c["ADMIN_PASSWORD"] ?? "",
+        int.TryParse(c["SCAN_MINUTES"], out var m) && m > 0 ? m : 10);
 }
 
-public sealed record LoginRequest(string? Password);
-public sealed record RegisterRequest(string? Name);
+/// <summary>โฟลเดอร์กลางที่เลือกไว้ + ผลการสแกนล่าสุด</summary>
+public sealed class LibraryState(AppOptions options, SettingsStore settings)
+{
+    private readonly SemaphoreSlim _scanLock = new(1, 1);
+    private volatile LibraryIndex _index = LibraryIndex.Empty;
+    private CachedLibrary? _cached;
+
+    /// <summary>ทั้ง share (ใช้ตอนเลือกโฟลเดอร์กลางเท่านั้น)</summary>
+    public Library Share { get; } = new(options.SharePath, options.ShareDisplay);
+
+    public Library? Library
+    {
+        get
+        {
+            var folder = settings.Load().RootFolder;
+            if (string.IsNullOrEmpty(folder)) return null;
+            var cached = _cached;
+            if (cached?.Folder == folder) return cached.Library;
+            Library? lib;
+            try
+            {
+                lib = new Library(Share.Resolve(folder), folder.Split('/')[^1]);
+            }
+            catch (ShareException)
+            {
+                lib = null;
+            }
+            _cached = new CachedLibrary(folder, lib);
+            return lib;
+        }
+    }
+
+    public string? DisplayPath => settings.Load().RootFolder is { Length: > 0 } f
+        ? options.ShareDisplay.TrimEnd('\\') + "\\" + f.Replace('/', '\\')
+        : null;
+
+    public LibraryIndex Index => _index;
+    public bool IsScanning => _scanLock.CurrentCount == 0;
+
+    public async Task RescanAsync(CancellationToken ct = default)
+    {
+        await _scanLock.WaitAsync(ct);
+        try
+        {
+            var lib = Library;
+            _index = lib is { IsAvailable: true }
+                ? await Task.Run(() => LibraryIndex.Scan(lib, DateTime.UtcNow, ct), ct)
+                : LibraryIndex.Empty;
+        }
+        finally
+        {
+            _scanLock.Release();
+        }
+    }
+}
+
+/// <summary>สแกนตอนเริ่มทำงาน และทุก SCAN_MINUTES นาที</summary>
+public sealed class PeriodicScan(LibraryState state, AppOptions options, ILogger<PeriodicScan> log) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.ScanMinutes));
+        do
+        {
+            try
+            {
+                await state.RescanAsync(stoppingToken);
+                log.LogInformation("สแกนแล้ว: {Files} ไฟล์, {Folders} โฟลเดอร์", state.Index.FileCount, state.Index.FolderCount);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                log.LogWarning(ex, "สแกนไม่สำเร็จ");
+            }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+}
+
+internal sealed record CachedLibrary(string Folder, Library? Library);
+public sealed record LoginRequest(string? User, string? Password);
+public sealed record AdminLoginRequest(string? Password);
+public sealed record FolderRequest(string? Path);
+public sealed record ViewerRequest(string? User, string? Password);
 
 public partial class Program;

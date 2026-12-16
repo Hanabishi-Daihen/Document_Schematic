@@ -10,9 +10,9 @@ RUN dotnet publish src/ControlDrawings.Web -c Release -o /app -p:UseAppHost=fals
 FROM mcr.microsoft.com/dotnet/aspnet:8.0
 WORKDIR /app
 COPY --from=build /app .
-# /data = คลังแบบ (mount แบบอ่านอย่างเดียว :ro), /config = รายชื่อเครื่องที่ลงทะเบียน
+# /share = shared folder control-ds (mount แบบอ่านอย่างเดียว :ro), /config = การตั้งค่า
 ENV ASPNETCORE_HTTP_PORTS=8080 \
-    LIBRARY_ROOT=/data \
+    SHARE_ROOT=/share \
     CONFIG_DIR=/config \
     DOTNET_CLI_TELEMETRY_OPTOUT=1
 VOLUME ["/config"]
