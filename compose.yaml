@@ -1,0 +1,19 @@
+# วางใน QNAP Container Station → Applications → Create (ดู docs/INSTALL.md)
+services:
+  control-drawings:
+    image: ghcr.io/hanabishi-daihen/document_schematic:latest
+    container_name: control-drawings
+    restart: unless-stopped
+    ports:
+      # ผู้ใช้เปิด http://192.168.0.26:8090 (ไม่ใช้ 8080 เพราะ QNAP ใช้หน้าจัดการ NAS อยู่)
+      - "8090:8080"
+    environment:
+      # รหัสผ่านผู้เขียนโปรแกรม (อย่างน้อย 8 ตัวอักษร) — ใช้ลงทะเบียนเครื่อง
+      ADMIN_PASSWORD: ""
+      AUTHOR_EMAIL: "premwit@daihen.co.th"
+      LIBRARY_NAME: "3 CONTROL DRAWINGS"
+    volumes:
+      # คลังแบบ: :ro = อ่านอย่างเดียว โปรแกรมแก้ไขหรือลบไฟล์ไม่ได้แม้มีช่องโหว่
+      - "/share/control-ds/3 CONTROL DRAWINGS:/data:ro"
+      # รายชื่อเครื่องที่ลงทะเบียน
+      - "/share/Container/control-drawings:/config"

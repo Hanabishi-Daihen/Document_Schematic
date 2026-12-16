@@ -1,32 +1,32 @@
-# Document Schematic — Control Drawings Viewer
+# Document Schematic — Control Drawings
 
-โปรแกรม Windows ให้ทุกคนในบริษัท **ดูและดาวน์โหลด** แบบจากโฟลเดอร์กลาง `\\192.168.0.26\control-ds\3 CONTROL DRAWINGS` (QNAP) แบบ **อ่านอย่างเดียว**
+เว็บสำหรับทุกคนในบริษัท **ดูและดาวน์โหลด** แบบจากคลังกลาง `\\192.168.0.26\control-ds\3 CONTROL DRAWINGS` แบบ **อ่านอย่างเดียว**
+รันบน QNAP (Container Station) — ผู้ใช้เปิดผ่าน Edge/Chrome ที่ `http://192.168.0.26:8090` ไม่ต้องติดตั้งโปรแกรม ไม่ใช้ CMD/PowerShell
 
-- Login ครั้งแรกโดยผู้เขียนโปรแกรม บันทึกรหัสผ่านแบบเข้ารหัสในเครื่อง — เครื่องที่ยังไม่เคยตั้งค่าแจ้ง "ยังไม่ได้ Login เข้าระบบ ให้ติดต่อผู้เขียนโปรแกรม"
-- ใช้งานได้โดยไม่ต้องใช้ CMD / PowerShell
-- History การเพิ่ม / แก้ไข / ลบ / เปลี่ยนชื่อไฟล์ในโฟลเดอร์กลาง (Phase 2)
-- ขอแบบที่ไม่มีในระบบผ่าน Outlook พร้อมแบบฟอร์ม (Phase 3)
+- เครื่อง (เบราว์เซอร์) ต้องให้ผู้เขียนโปรแกรมลงทะเบียนครั้งแรก — เครื่องที่ยังไม่ลงทะเบียนแจ้ง "ยังไม่ได้ Login เข้าระบบ ให้ติดต่อผู้เขียนโปรแกรม"
+- คลังแบบ mount แบบอ่านอย่างเดียว — แก้ไข/ลบไม่ได้จริง และผู้ใช้ไม่ต้องรู้รหัส QNAP
+- ดู PDF ในหน้าเว็บ, ดาวน์โหลดไฟล์หรือทั้งโฟลเดอร์ (.zip)
+- History การเพิ่ม / แก้ไข / ลบไฟล์ (Phase 2) · ขอแบบผ่าน Outlook (Phase 3)
 
 ## เอกสาร
 - **ติดตั้งและทดสอบ:** [docs/INSTALL.md](docs/INSTALL.md)
 - **การออกแบบระบบ:** [docs/LAN_SYSTEM_DESIGN.md](docs/LAN_SYSTEM_DESIGN.md)
 - **UX/UI (คลิกได้):** https://claude.ai/artifact/LiC79aUGVEd6tDhNG6Gsuz
-- **Design tokens (สี/ตัวอักษร):** [docs/DESIGN.md](docs/DESIGN.md)
+- **Design tokens:** [docs/DESIGN.md](docs/DESIGN.md)
 
 ## โครงสร้างโค้ด
 
 | โฟลเดอร์ | เนื้อหา |
 |---|---|
-| `src/ControlDrawings.Core` | ตรรกะทั้งหมด (ViewModel, การเชื่อมต่อ, เรียกดูไฟล์, ดาวน์โหลด) — ไม่ผูกกับ Windows ทดสอบได้ทุกระบบ |
-| `src/ControlDrawings.Platform` | Windows API: เข้ารหัสรหัสผ่าน (DPAPI), เชื่อมต่อ QNAP เฉพาะโปรแกรม (`LogonUser` NEW_CREDENTIALS), ล้างการเชื่อมต่อเดิม |
-| `src/ControlDrawings.App` | หน้าจอ WPF (.NET 8) + ตัวดู PDF (WebView2) |
-| `tests/ControlDrawings.Core.Tests` | ทดสอบด้วยโฟลเดอร์จำลองแทน QNAP |
-| `installer/ControlDrawings.iss` | ตัวติดตั้ง (Inno Setup) |
-| `.github/workflows/build.yml` | สร้างตัวติดตั้งบน GitHub (Windows) |
+| `src/ControlDrawings.Core` | อ่านคลังแบบอย่างปลอดภัย (กัน path หลุดออกนอกคลัง, ซ่อนไฟล์ระบบ), ลงทะเบียนเครื่อง, รหัสผ่านผู้ดูแล |
+| `src/ControlDrawings.Web` | เว็บเซิร์ฟเวอร์ ASP.NET Core 8 + หน้าเว็บ (`wwwroot`: HTML/CSS/JS ล้วน ฟอนต์ฝังในตัว ไม่ใช้ CDN) |
+| `tests/ControlDrawings.Tests` | ทดสอบ Core และเว็บทั้งระบบ |
+| `Dockerfile`, `compose.yaml` | container สำหรับ QNAP |
+| `.github/workflows/build.yml` | ทดสอบ + สร้าง image (`ghcr.io/hanabishi-daihen/document_schematic`) |
 
 ## นักพัฒนา
 
 ```bash
-dotnet test tests/ControlDrawings.Core.Tests   # ทดสอบ (Linux/macOS/Windows)
-dotnet build src/ControlDrawings.App           # ต้องใช้ Windows หรือ .NET SDK ของ Microsoft
+dotnet test tests/ControlDrawings.Tests
+LIBRARY_ROOT=/path/to/drawings CONFIG_DIR=/tmp/cd ADMIN_PASSWORD=dev-password dotnet run --project src/ControlDrawings.Web
 ```

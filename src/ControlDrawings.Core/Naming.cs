@@ -23,16 +23,37 @@ public static partial class Naming
     };
 }
 
-/// <summary>อีเมลที่จะเปิดใน Outlook ให้ผู้ใช้ตรวจแล้วกดส่งเอง</summary>
-public sealed record MailDraft(string To, string Subject, string Body)
+/// <summary>เรียงชื่อแบบที่คนอ่าน: EDP0009 ก่อน EDP0010, Rev.2 ก่อน Rev.10</summary>
+public sealed class NaturalStringComparer : IComparer<string>
 {
-    /// <summary>mailto: ใช้ได้ทั้ง Outlook classic และ Outlook (new) — ข้อความธรรมดา</summary>
-    public Uri ToMailtoUri() => new(
-        $"mailto:{Uri.EscapeDataString(To).Replace("%40", "@")}?subject={Uri.EscapeDataString(Subject)}&body={Uri.EscapeDataString(Body.Replace("\r\n", "\n").Replace("\n", "\r\n"))}");
+    public static NaturalStringComparer Instance { get; } = new();
 
-    public static MailDraft NotLoggedIn(string authorEmail, MachineInfo machine) => new(
-        authorEmail,
-        $"[Control Drawings] ขอตั้งค่าเครื่อง {machine.MachineName}",
-        $"เรียน ผู้เขียนโปรแกรม\n\nเครื่องนี้ยังไม่ได้ Login เข้าระบบ Control Drawings รบกวนตั้งค่าให้ด้วยครับ/ค่ะ\n\n" +
-        $"ชื่อเครื่อง: {machine.MachineName}\nผู้ใช้ Windows: {machine.UserName}\n");
+    public int Compare(string? x, string? y)
+    {
+        if (ReferenceEquals(x, y)) return 0;
+        if (x is null) return -1;
+        if (y is null) return 1;
+        int i = 0, j = 0;
+        while (i < x.Length && j < y.Length)
+        {
+            if (char.IsDigit(x[i]) && char.IsDigit(y[j]))
+            {
+                int si = i, sj = j;
+                while (i < x.Length && char.IsDigit(x[i])) i++;
+                while (j < y.Length && char.IsDigit(y[j])) j++;
+                var a = x[si..i].TrimStart('0');
+                var b = y[sj..j].TrimStart('0');
+                var c = a.Length != b.Length ? a.Length.CompareTo(b.Length) : string.CompareOrdinal(a, b);
+                if (c != 0) return c;
+            }
+            else
+            {
+                var c = char.ToUpperInvariant(x[i]).CompareTo(char.ToUpperInvariant(y[j]));
+                if (c != 0) return c;
+                i++;
+                j++;
+            }
+        }
+        return (x.Length - i).CompareTo(y.Length - j);
+    }
 }
