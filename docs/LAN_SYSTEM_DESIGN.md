@@ -1,6 +1,6 @@
 # Control Drawings Viewer — System Design (Concept ใหม่: โฟลเดอร์กลางในวง LAN)
 
-> แทนที่ concept เดิม (OneDrive + Google Apps Script) ทั้งหมด
+> แทนที่ concept เดิม (OneDrive + Google Apps Script) ทั้งหมด — โค้ดเดิมลบออกจาก repo แล้ว (ดูย้อนหลังได้ใน git history)
 > หน้าตาโปรแกรม (UX/UI ที่คลิกได้): https://claude.ai/artifact/LiC79aUGVEd6tDhNG6Gsuz
 
 ---
