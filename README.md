@@ -1,5 +1,11 @@
 # Document Schematic
 
+> **Concept ปัจจุบัน (ธ.ค. 2569):** โปรแกรม Windows สำหรับดูและดาวน์โหลดแบบจากโฟลเดอร์กลาง `\\192.168.0.26\control-ds\3 CONTROL DRAWINGS` แบบอ่านอย่างเดียว พร้อม History และขอแบบผ่าน Outlook
+> - การออกแบบระบบ: [docs/LAN_SYSTEM_DESIGN.md](docs/LAN_SYSTEM_DESIGN.md)
+> - UX/UI (คลิกได้): https://claude.ai/artifact/LiC79aUGVEd6tDhNG6Gsuz
+>
+> เนื้อหาด้านล่างและโค้ดใน `gas/`, `dist/` เป็น concept เดิม (OneDrive + Google Apps Script)
+
 Web app สำหรับรวมเอกสาร PDF จาก OneDrive องค์กรไว้ที่เดียว พร้อมระบบค้นหาและการติดตาม Revision ของเอกสาร — ทำงานบน **Google Apps Script** ใช้งานฟรีทั้งหมด
 
 - ดึงเอกสารจากลิงก์ OneDrive ผ่าน Microsoft Graph API (sync อัตโนมัติทุก 30 นาที)
