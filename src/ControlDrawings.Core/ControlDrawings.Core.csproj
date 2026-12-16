@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ตรรกะทั้งหมดที่ไม่ผูกกับ Windows: ViewModel, การตัดสินใจหน้าจอ, การเรียกดูไฟล์ — ทดสอบได้บนทุกระบบ -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,51 @@
+# สร้างตัวติดตั้ง Control Drawings บนเครื่อง Windows ของ GitHub
+# (คำสั่งในไฟล์นี้รันบนเซิร์ฟเวอร์ของ GitHub เท่านั้น — เครื่องในบริษัทไม่ต้องใช้ CMD/PowerShell)
+# ผลลัพธ์: แท็บ Actions → รายการล่าสุด → Artifacts → ControlDrawings-Setup
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      APP_VERSION: 0.1.${{ github.run_number }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Test
+        run: dotnet test tests/ControlDrawings.Core.Tests -c Release
+
+      - name: Publish app
+        run: >
+          dotnet publish src/ControlDrawings.App -c Release -r win-x64 --self-contained true
+          -p:Version=${{ env.APP_VERSION }} -o artifacts/publish
+
+      - name: Download WebView2 bootstrapper
+        shell: pwsh
+        run: Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile artifacts/MicrosoftEdgeWebview2Setup.exe
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=$env:APP_VERSION" installer/ControlDrawings.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ControlDrawings-Setup-${{ env.APP_VERSION }}
+          path: artifacts/ControlDrawings-Setup-*.exe
+          if-no-files-found: error
